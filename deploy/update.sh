@@ -6,9 +6,13 @@ app="$HOME/.local/opt/code-review"
 git -C "$app" fetch -q origin master
 git -C "$app" checkout -q --force --detach origin/master
 (cd "$app" && uv sync -q --locked --no-dev)
-mkdir -p "$HOME/.config/systemd/user"
-cp "$app/deploy/code-review.service" "$HOME/.config/systemd/user/"
-systemctl --user daemon-reload
-systemctl --user enable -q code-review.service
+unit="$HOME/.config/systemd/user/code-review.service"
+# A reload briefly holds up everything that asks systemd something, such as Switchboard, so only when it is needed.
+if ! cmp -s "$app/deploy/code-review.service" "$unit"; then
+    mkdir -p "$(dirname "$unit")"
+    cp "$app/deploy/code-review.service" "$unit"
+    systemctl --user enable -q --no-reload code-review.service
+    systemctl --user daemon-reload
+fi
 systemctl --user restart code-review.service
 echo "running $(git -C "$app" rev-parse --short HEAD)"
