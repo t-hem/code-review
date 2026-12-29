@@ -44,8 +44,8 @@ Approved by Thomas, 2026-12-29. Based on the agent handoff and on the Switchboar
 
 ## Architecture
 
-One Python service (uv, FastAPI, SQLite) with a small server-rendered web UI, on tom-ai-machine as a systemd
-unit under its own Unix user, bound to localhost and published through Tailscale Serve. Python because Relay's client is Python.
+One Python service (uv, FastAPI, SQLite) with a small server-rendered web UI, on tom-ai-machine as a systemd user
+unit, bound to localhost and published through Tailscale Serve. Python because Relay's client is Python.
 
 ```text
 GitHub  <-- poll PRs, publish check, comment --  Code Review  -- launch, follow up, stop -->  Switchboard
@@ -89,8 +89,9 @@ and each review stores the author's model from Relay, ready for the later rule.
 - Vibe cannot be interrupted. A push during a review waits for the turn to end, and the SHA in `submit_review` decides.
 - `submit_review` saves first, answers well within 30 seconds, and can be repeated safely for the same review and SHA.
 - **Accepted for the pilot:** the reviewer runs unattended as his user with a full shell, so it can read his
-  Git and SSH credentials. `guard` sees only default branches and would miss that. Running the service as its own Unix
-  user keeps the App key, Relay token and intake key away from it. Full isolation needs a container or a separate user.
+  Git and SSH credentials. `guard` sees only default branches and would miss that. The same goes for the service's
+  own keys. A separate Unix user for the service wouldn't help, because his account has root without a password. What
+  would help is a reviewer in a container or under a user without sudo.
 
 ### Round states
 

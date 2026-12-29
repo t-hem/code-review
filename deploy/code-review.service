@@ -1,0 +1,17 @@
+# Installed by deploy/update.sh. Runs from its own checkout, which only ever holds what was merged to master.
+[Unit]
+Description=Code Review: reviews and merges pull requests, and reports in Relay as @reviewbot
+After=network-online.target relay.service switchboard.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/opt/code-review
+ExecStart=%h/.local/opt/code-review/.venv/bin/python -m code_review
+Restart=always
+RestartSec=15
+TimeoutStopSec=30
+UMask=0077
+
+[Install]
+WantedBy=default.target

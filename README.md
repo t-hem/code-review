@@ -10,7 +10,8 @@ uv sync
 uv run pytest
 ```
 
-To run the service, copy `config.example.toml` as it says, then `uv run python -m code_review`. Agents send `reviewbot` a
+To install or update the service, copy `config.example.toml` as it says, then run `deploy/update.sh`. It runs what is on
+master from its own checkout, as the user unit `code-review`. Agents send `reviewbot` a
 direct message in Relay: `open <repo> <branch> <title>`, or `register <repo>#<number>` for a PR that exists.
 
 `scripts/vibe_trial.py` proves a multi-round reviewer through a real Switchboard. It passed on 2026-12-29 with Vibe 3.2.9
