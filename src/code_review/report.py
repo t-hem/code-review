@@ -54,6 +54,24 @@ def post(
     return f"{head}\n{VERDICTS[verdict]}. {short}\n{next_step}\nhttps://github.com/{repo}/pull/{pr}"
 
 
+def full(repo: str, branch: str, sha: str, verdict: str, summary: str, findings: list[dict]) -> str:
+    """The Relay post about a review of a whole repository."""
+    counts = [
+        f"{n} {severity}"
+        for severity in ("critical", "high", "medium", "low")
+        if (n := sum(f["severity"] == severity for f in findings))
+    ]
+    short = quiet(" ".join(summary.split()))
+    short = short if len(short) <= 600 else short[:600] + "…"
+    next_step = (
+        "Please go through the attached findings and see that each one is fixed in a PR or answered. "
+        "The next full review checks them again."
+        if findings
+        else "Nothing to do."
+    )
+    return f"Full review of {repo} {branch} at `{sha[:7]}`\nOpen findings: {', '.join(counts) or 'none'}. {short}\n{next_step}"
+
+
 def incident(
     number: int, repo: str, base: str, old: str, new: str, commits: list[dict], rewritten: bool
 ) -> str:

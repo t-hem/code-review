@@ -667,3 +667,43 @@ def test_reviewers_that_only_wait_make_room_but_not_for_strangers(w):
     w.github.add(11, "fix", login="stranger")
     w.tick()
     assert set(w.board.running()) == ours
+
+
+def test_full_review_needs_no_pr_and_carries_findings_forward(w):
+    w.tick()
+    assert "no branch" in w.service.start_full("o/r", "nope")
+    assert "no branch" in w.service.start_full("o/r", "master~0")
+    assert "doesn't know" in w.service.start_full("o/other")
+    review = w.service.start_full("o/r", focus="the maths")
+    assert "already running" in w.service.start_full("o/r")
+    w.tick()
+    (task,) = w.board.tasks.values()
+    assert task["label"] == "App full review master" and "the maths" in task["prompt"]
+    sha = w.store.current_round(review)["sha"]
+    w.restart()
+    w.store.submit(review, sha, "read it all", [BUG], [])
+    w.tick()
+    assert not w.board.running() and not w.github.checks and not w.github.merges and not w.outbox("comment")
+    said = w.outbox()["o/r master full review 1"]
+    assert said["application"] == "App" and not said["agent"] and "1 high" in said["text"] and said["file"]
+    assert not w.store.may_merge(review, sha)
+
+    assert w.service.start_full("o/r", "master") == review  # the same commit again
+    w.tick()
+    assert [f["id"] for f in w.store.open_findings(review)] == ["CR-001"]
+    with pytest.raises(Refused):
+        w.store.submit(review, sha, "ok", [], [])
+    w.store.submit(review, sha, "ok", [], [{"id": "CR-001", "disposition": "resolved", "note": "n"}])
+    w.tick()
+    assert "none" in w.outbox()["o/r master full review 2"]["text"]
+
+
+def test_failed_full_review_is_reported_and_can_start_again(w):
+    w.tick()
+    review = w.service.start_full("o/r")
+    for _ in range(6):
+        w.tick()
+        for task in w.board.running():
+            w.board.stop(task)
+    assert "could not be completed" in w.outbox()["o/r master full review 1"]["text"]
+    assert w.service.start_full("o/r") == review

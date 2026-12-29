@@ -74,7 +74,7 @@ class Checkouts:
         return desk
 
     def tip(self, repo: str, branch: str) -> str:
-        return self._git(self._mirror(repo), "rev-parse", f"refs/heads/{branch}").strip()
+        return self._git(self._mirror(repo), "show-ref", "--verify", "--hash", f"refs/heads/{branch}").strip()
 
     def steps(self, repo: str, old: str, new: str) -> list[dict] | None:
         """What moved a branch from `old` to `new`, oldest first and a merge as one step. None if `old` is no longer

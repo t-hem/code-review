@@ -164,10 +164,12 @@ in the Vibe trial, and the rest against fakes.
 **2. Pilot.** This repository, then one app. Default branch watch and incidents, agent instructions, pre-push hook,
 web UI with history, failures and retry. Idle reviewer timeout, round limit, escalation, and the restricted reviewer for
 external PRs. *Done when:* real changes from the pilot's lead have merged unattended, a deliberate direct push raised an
-incident, and an external test PR was reviewed twice and not merged.
+incident, and an external test PR was reviewed twice and not merged. *The external test passed on 2026-12-29.*
 
-**3. Manual full review.** Project selector, branch, harness, model, focus, instructions. Reuses dispatch and
-reporting, and can never publish a passing check. *Done when:* it works without a PR and mentions the owner.
+**3. Manual full review.** On the web page: project, branch and an optional focus, with the project's own reviewer. A
+branch has one lasting full review, so each run gives every finding still open a disposition, which the weekly review
+needs too. It has no PR, so it publishes no check and can never merge. *Done when:* it works without a PR and mentions
+the owner.
 
 **4. Weekly review and hygiene.** Schedule, carried-forward findings, inventory over SSH, unreachable hosts listed
 first, retention by DM or web UI. It also checks that every

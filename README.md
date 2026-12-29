@@ -23,7 +23,8 @@ To add a project, with its lead's agreement:
 3. Add a `[[project]]` to the config with any rules for its tests, and restart the service.
 4. Install the hook in each checkout, and point the project's agent instructions to `docs/for-agents.md`.
 
-The web page on `127.0.0.1:7811` shows every review and incident, and retries a round that no reviewer finished. It has
+The web page on `127.0.0.1:7811` shows every review and incident, and retries a round that no reviewer finished. It also
+starts a review of a whole repository, which goes to the project's contact in Relay and never approves a PR. It has
 no login, so serve it to a private network only.
 
 With `external = true`, other people's pull requests are reviewed too, by a reviewer without a shell, and never merged.

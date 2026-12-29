@@ -97,3 +97,17 @@ def test_someone_elses_pr_shows_its_state(web):
     w.store.start_round(review, "a" * 40)
     w.store.submit(review, "a" * 40, "ok", [], [])
     assert "(someone else" in web.get("/").text and "Waiting (someone" not in web.get("/").text
+
+
+def test_start_full_review(web):
+    w = web.w  # noqa: F811
+    w.tick()
+    form = {"repo": "o/r", "branch": "", "focus": "<b>x</b> & y"}
+    assert web.post("/full", data=form).status_code == 403
+    done = web.post("/full", data=form, headers=HERE)
+    assert done.status_code == 303 and done.headers["location"] == "/reviews/1"
+    assert w.store.current_round(1)["focus"] == "<b>x</b> & y"
+    assert web.post("/full", data=form, headers=HERE).status_code == 409
+    assert web.post("/full", data=form | {"branch": "<i>"}, headers=HERE).status_code == 409
+    for path in ("/", "/reviews/1"):
+        assert "o/r master, full review" in web.get(path).text and "/pull/" not in web.get(path).text
