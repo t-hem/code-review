@@ -55,6 +55,9 @@ class Store:
         self.path, self._local = path, threading.local()
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
+        # Added after the first release. It holds the `asked` time that the reminder was about.
+        if "reminded" not in {c["name"] for c in self.db.execute("PRAGMA table_info(rounds)")}:
+            self.db.execute("ALTER TABLE rounds ADD COLUMN reminded REAL")
 
     @property
     def db(self) -> sqlite3.Connection:
@@ -87,6 +90,19 @@ class Store:
                 (review, number, sha, base, time.time()),
             )
             return number
+
+    def retry_failed(self, review: int) -> bool:
+        """Begin a new round on the same commit, if the current one failed. Checked and done in one step, because a
+        push may start another round at the same moment."""
+        with self._transaction():
+            current = self.current_round(review)
+            if not current or current["state"] != "failed":
+                return False
+            self.db.execute(
+                "INSERT INTO rounds(review,number,sha,base,created) VALUES(?,?,?,?,?)",
+                (review, self._next("rounds", review), current["sha"], current["base"], time.time()),
+            )
+            return True
 
     def open_findings(self, review: int) -> list[dict]:
         rows = self.db.execute(

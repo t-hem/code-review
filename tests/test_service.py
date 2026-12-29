@@ -12,7 +12,7 @@ from code_review.checkouts import Checkouts
 from code_review.config import Config, Project
 from code_review.github import NotMergeable
 from code_review.relay import answer, parse
-from code_review.service import Service
+from code_review.service import REMIND_AFTER, Service
 from code_review.store import Store
 from code_review.switchboard import Unknown
 
@@ -92,6 +92,7 @@ class FakeBoard:
             token = request["mcpServers"][0]["headers"]["Authorization"]
             self.tasks[found] = {
                 "key": request["idempotencyKey"],
+                "label": request["label"],
                 "prompt": request["prompt"],
                 "status": "running",
                 "end": "open",
@@ -471,3 +472,31 @@ def test_merge_message_lists_open_findings(w):
     w.store.submit(1, sha, "ok", [{**BUG, "severity": "medium"}], [])
     w.tick()
     assert "CR-001 (medium)" in w.outbox()["o/r#1 merged"]["text"]
+
+
+def test_switchboard_shows_the_application_and_pr(w):
+    w.commit("fix", "b.txt", "1")
+    w.github.add(7, "fix")
+    w.tick()
+    assert w.board.tasks["t0"]["label"] == "App code-review #7"
+
+
+def test_a_silent_reviewer_is_reminded_once(w):
+    sha = w.commit("fix", "b.txt", "1")
+    w.github.add(1, "fix")
+    w.tick()
+    assert not w.board.sent
+    w.store.db.execute("UPDATE rounds SET asked=asked-?", (REMIND_AFTER + 1,))
+    w.tick()
+    w.restart()
+    w.tick()
+    assert len(w.board.sent) == 1 and w.board.sent[0][1].startswith("reminder-") and w.board.launches == 1
+    w.store.submit(1, sha, "ok", [], [])
+    w.tick()
+    assert len(w.github.merges) == 1
+
+
+def test_an_older_database_gets_the_new_column(tmp_path):
+    path = tmp_path / "r.db"
+    Store(path).db.execute("ALTER TABLE rounds DROP COLUMN reminded")
+    assert Store(path).db.execute("SELECT reminded FROM rounds").fetchall() == []

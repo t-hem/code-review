@@ -1,6 +1,7 @@
 # Copy to ~/.config/code-review/config.toml. Beside it, each in a file of mode 600: github-app.pem, relay-token, intake-key.
 app_id = 123456
 trusted = ["your-login"]  # whose own PRs may be merged
+# web_hosts = ["127.0.0.1", "localhost", "machine.tailnet.ts.net"]  # names the web page answers to
 
 [[project]]
 repo = "owner/name"

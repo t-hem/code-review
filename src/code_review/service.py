@@ -19,6 +19,9 @@ from .switchboard import Busy, Switchboard, Unknown
 log = logging.getLogger("code_review")
 
 ATTEMPTS = 2  # reviewers tried for one round
+REMIND_AFTER = (
+    15 * 60
+)  # a restart of Switchboard can lose a call, and a reviewer may have ended its turn on that
 ROUND_LIMIT = 45 * 60  # seconds a reviewer gets for one round
 IDLE_LIMIT = 24 * 3600
 MAX_SESSIONS = 10
@@ -34,7 +37,8 @@ Report real defects only, each with evidence you checked. critical and high bloc
 results, data loss, security holes and crashes. In later rounds check every open finding yourself, then all new changes.
 
 Don't fix, commit, push or merge anything, and don't read credentials or files unrelated to the review. Never call
-report_result, request_approval, request_task or request_escalation. When submit_review has succeeded, end your turn
+report_result, request_approval, request_task or request_escalation. If a code-review tool can't be reached, wait 10
+seconds and call it again, up to 6 times; repeating the same submit_review is safe. When submit_review has succeeded, end your turn
 and wait for the next message."""
 
 
@@ -131,6 +135,13 @@ class Service:
         }
         self.outbox.add(f"incident {number}", "relay", payload)
 
+    def accept(self, incident: int) -> bool:
+        done = self.store.db.execute(
+            "UPDATE incidents SET state='accepted', closed=? WHERE id=? AND state='open'",
+            (time.time(), incident),
+        )
+        return bool(done.rowcount)
+
     # -- reviewing ----------------------------------------------------------------------------
 
     def _review(self, project: Project, review, round_) -> None:
@@ -138,7 +149,10 @@ class Service:
         if session and session["task"]:
             session = self._watch(session)
         if round_["asked"] and session and session["session"]:
-            if time.time() - round_["asked"] < ROUND_LIMIT:
+            waited = time.time() - round_["asked"]
+            if waited > REMIND_AFTER and round_["reminded"] != round_["asked"]:
+                self._remind(session, round_)
+            if waited < ROUND_LIMIT:
                 return  # under way
             log.warning("%s #%s: the reviewer took too long", project.repo, review["pr"])
             self._stop(session)
@@ -164,6 +178,16 @@ class Service:
                 return
             self._asked(session, round_)
 
+    def _remind(self, session, round_) -> None:
+        text = (
+            f"Round {round_['number']} has no result yet. If you are still reviewing, carry on. If you have finished, or a "
+            "code-review tool failed earlier, call submit_review now."
+        )
+        # The key names the request it is about, so that a repeat after a lost answer is not a second reminder.
+        key = f"reminder-{round_['id']}-{session['id']}-{int(round_['asked'])}"
+        self.board.deliver(session["task"], session["session"], text, key)
+        self._run("UPDATE rounds SET reminded=asked WHERE id=?", round_["id"])
+
     def _launch(self, project: Project, review, round_, session) -> None:
         tree = self.trees.place(project.repo, review["id"], round_["sha"])
         if session is None:
@@ -179,7 +203,7 @@ class Service:
                 harness=project.harness,
                 model=project.model,
                 cwd=str(self.trees.desk(review["id"])),
-                label=f"Review {project.repo.split('/')[1]} #{review['pr']}",
+                label=f"{project.application} code-review #{review['pr']}",
                 prompt=RULES.format(tree=tree, base=round_["base"])
                 + (
                     f"\n\nRules for this project, which come first:\n{project.rules.strip()}"
@@ -241,14 +265,6 @@ class Service:
             "SELECT * FROM sessions WHERE state='active' AND used<?", time.time() - IDLE_LIMIT
         ):
             self._stop(session)
-
-    def retry(self, review: int) -> bool:
-        """Review the same commit again after no reviewer could finish it."""
-        current = self.store.current_round(review)
-        if not current or current["state"] != "failed":
-            return False
-        self.store.start_round(review, current["sha"], current["base"], again=True)
-        return True
 
     # -- reporting and merging ----------------------------------------------------------------
 
@@ -346,11 +362,11 @@ class Service:
         if name == "accept":
             if agent != "thomas":
                 return "Only Thomas can accept a change that skipped review."
-            done = self.store.db.execute(
-                "UPDATE incidents SET state='accepted', closed=? WHERE id=? AND state='open'",
-                (time.time(), int(rest)),
+            return (
+                f"Incident {rest} is closed."
+                if self.accept(int(rest))
+                else f"There is no open incident {rest}."
             )
-            return f"Incident {rest} is closed." if done.rowcount else f"There is no open incident {rest}."
         project = next(
             (
                 p
