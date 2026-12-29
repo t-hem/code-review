@@ -27,6 +27,12 @@ The web page on `127.0.0.1:7811` shows every review and incident, and retries a 
 starts a review of a whole repository, which goes to the project's contact in Relay and never approves a PR. It has
 no login, so serve it to a private network only.
 
+Every week (`weekly`) the service reviews each repository that changed, and looks for forgotten work: branches, pull
+requests and worktrees untouched for two weeks, on GitHub and in the clones on `hosts`. It changes nothing there. The
+project's contact gets the list with what would be lost, and a host that didn't answer is named. `retain <repo> <branch>`
+to `reviewbot` keeps a branch out of the list for good. The check also turns GitHub's automatic deletion of merged
+branches back on if it finds it off. *Check now* on the web page runs it at once.
+
 With `external = true`, other people's pull requests are reviewed too, by a reviewer without a shell, and never merged.
 `scripts/external_trial.py` tries to trick that reviewer. It passed on 2026-12-29 with Pi 1.12.0 and GLM 5.3. Run it
 again after an update of Pi, Harness Bridge or Switchboard.

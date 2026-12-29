@@ -671,8 +671,8 @@ def test_reviewers_that_only_wait_make_room_but_not_for_strangers(w):
 
 def test_full_review_needs_no_pr_and_carries_findings_forward(w):
     w.tick()
-    assert "no branch" in w.service.start_full("o/r", "nope")
-    assert "no branch" in w.service.start_full("o/r", "master~0")
+    assert "know no branch" in w.service.start_full("o/r", "nope")
+    assert "know no branch" in w.service.start_full("o/r", "master~0")
     assert "doesn't know" in w.service.start_full("o/other")
     review = w.service.start_full("o/r", focus="the maths")
     assert "already running" in w.service.start_full("o/r")

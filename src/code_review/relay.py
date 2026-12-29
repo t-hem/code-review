@@ -9,13 +9,14 @@ from .store import Store
 
 COMMAND = re.compile(
     r"(open)\s+([\w./-]+)\s+([\w./-]+(?:\s+.+)?)|(register)\s+([\w./-]+?)\s*#(\d+)|(accept)\s+incident()\s+(\d+)"
-    r"|(continue)\s+([\w./-]+?)\s*#(\d+)",
+    r"|(continue)\s+([\w./-]+?)\s*#(\d+)|(retain)\s+([\w./-]+)\s+([\w./-]+)",
     re.IGNORECASE,
 )
 HELP = (
     "Send one of these as a direct message:\n"
     "open <repo> <branch> <title>   opens a PR for a branch you pushed\n"
-    "register <repo>#<number>   tells me a PR is yours"
+    "register <repo>#<number>   tells me a PR is yours\n"
+    "retain <repo> <branch>   keeps an old branch out of the weekly check"
 )
 
 

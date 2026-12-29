@@ -2,6 +2,7 @@
 for the tailnet only."""
 
 import asyncio
+import json
 import time
 from html import escape
 from urllib.parse import parse_qs, urlsplit
@@ -134,8 +135,36 @@ def build(service: Service) -> Starlette:
             ["Review", "State", "Round", "Last activity"], reviews, "No reviews yet."
         )
         body += "<h2>Review a whole repository</h2>" + start
+        body += "<h2>Forgotten work</h2>" + forgotten()
         body += "<h2>Projects</h2>" + table(["Repository", "Merging", "Reviewer"], projects, "No projects.")
         return page("Code Review", body)
+
+    def forgotten() -> str:
+        rows, body = [], ""
+        for r in query("SELECT * FROM checkups WHERE id IN (SELECT max(id) FROM checkups GROUP BY repo)"):
+            result = json.loads(r["result"])
+            notes = [f"{host} {why}" for host, why in result["missing"].items()]
+            notes += [result["setting"]] if result["setting"] else []
+            body += (
+                f'<p class="dim">{escape(r["repo"])}, checked {when(r["at"])}. {escape(". ".join(notes))}</p>'
+            )
+            for i in result["items"]:
+                since = when(i["at"]) if i["at"] else "Unknown"
+                what = f"{i['what']} {i['name']}"
+                rows.append([escape(r["repo"]), escape(i["where"]), escape(what), since, escape(i["risk"])])
+        heads = ["Repository", "Where", "What", "Last active", "At risk"]
+        body += table(heads, rows, "Nothing found.") if body else '<p class="dim">Not checked yet.</p>'
+        body += button("/checkup", "Check now") if not service.checkup_wanted else "<p>Checking…</p>"
+        kept = [
+            [escape(r["repo"]), escape(r["branch"]), f"<code>{r['sha'][:7]}</code>", when(r["at"])]
+            + [button(f"/retained/{r['id']}/stop", "Stop keeping")]
+            for r in query("SELECT * FROM retained ORDER BY repo, branch")
+        ]
+        if kept:
+            body += "<h2>Branches to keep</h2>" + table(
+                ["Repository", "Branch", "From", "Since", ""], kept, ""
+            )
+        return body
 
     def review(request: Request) -> HTMLResponse:
         number = request.path_params["id"]
@@ -162,7 +191,10 @@ def build(service: Service) -> Starlette:
                 tone(x["state"], words[x["state"]]),
                 when(x["created"]),
             ]
-            + [escape(x["summary"] or "")]
+            + [
+                (f'<p class="dim">Asked to look at: {escape(x["focus"])}</p>' if x["focus"] else "")
+                + escape(x["summary"] or "")
+            ]
             for x in query("SELECT * FROM rounds WHERE review=? ORDER BY number DESC", number)
         ]
         body += "<h2>Rounds</h2>" + table(["", "Commit", "Result", "Started", "Summary"], rounds, "None yet.")
@@ -211,13 +243,28 @@ def build(service: Service) -> Starlette:
     async def full(request: Request):
         if not same_site(request):
             return refuse("Use the button on the page.", 403)
-        if int(request.headers.get("content-length") or 0) > 50_000:
-            return refuse("That text is too long.", 413)
-        form = {k: v[0] for k, v in parse_qs((await request.body()).decode(errors="replace")).items()}
+        body = b""
+        async for part in request.stream():
+            body += part
+            if len(body) > 50_000:
+                return refuse("That text is too long.", 413)
+        form = {k: v[0] for k, v in parse_qs(body.decode(errors="replace")).items()}
         made = await asyncio.to_thread(
             service.start_full, form.get("repo", ""), form.get("branch", ""), form.get("focus", "")
         )
         return refuse(made, 409) if isinstance(made, str) else RedirectResponse(f"/reviews/{made}", 303)
+
+    def checkup(request: Request):
+        if not same_site(request):
+            return refuse("Use the button on the page.", 403)
+        service.checkup_wanted = True
+        return RedirectResponse("/", 303)
+
+    def stop_keeping(request: Request):
+        if not same_site(request):
+            return refuse("Use the button on the page.", 403)
+        service.store.db.execute("DELETE FROM retained WHERE id=?", (request.path_params["id"],))
+        return RedirectResponse("/", 303)
 
     def accept(request: Request):
         if not same_site(request):
@@ -229,6 +276,8 @@ def build(service: Service) -> Starlette:
     return Starlette(
         routes=[
             Route("/", home),
+            Route("/checkup", checkup, methods=["POST"]),
+            Route("/retained/{id:int}/stop", stop_keeping, methods=["POST"]),
             Route("/full", full, methods=["POST"]),
             Route("/reviews/{id:int}", review),
             Route("/reviews/{id:int}/retry", retry, methods=["POST"]),

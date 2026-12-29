@@ -73,6 +73,38 @@ class Checkouts:
         desk.mkdir(parents=True, exist_ok=True)
         return desk
 
+    def branches(self, repo: str, base: str, kept: list[tuple[str, str]]) -> list[dict]:
+        """The branches on GitHub. `kept` holds pairs of name and commit; a branch is kept while it contains that
+        commit, so that a new branch of the same name isn't."""
+        form = "%(refname:short)%00%(objectname)%00%(committerdate:unix)%00%(authorname)"
+        out = []
+        for line in self._git(
+            self._mirror(repo), "for-each-ref", "refs/heads", f"--format={form}"
+        ).splitlines():
+            name, sha, at, author = line.split("\0")
+            keep = any(b == name and self.contains(repo, sha, s) for b, s in kept)
+            merged = self.contains(repo, f"refs/heads/{base}", sha)
+            out.append(
+                {"name": name, "sha": sha, "at": int(at), "author": author, "kept": keep, "merged": merged}
+            )
+        return out
+
+    def contains(self, repo: str, ref: str, sha: str) -> bool:
+        try:
+            self._git(self._mirror(repo), "merge-base", "--is-ancestor", sha, ref)
+        except RuntimeError:
+            return False
+        return True
+
+    def pushed(self, repo: str, sha: str) -> bool:
+        """Whether a branch on GitHub has this commit."""
+        try:
+            return bool(
+                self._git(self._mirror(repo), "for-each-ref", "--contains", sha, "refs/heads").strip()
+            )
+        except RuntimeError:
+            return False
+
     def tip(self, repo: str, branch: str) -> str:
         return self._git(self._mirror(repo), "show-ref", "--verify", "--hash", f"refs/heads/{branch}").strip()
 
