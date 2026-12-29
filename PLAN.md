@@ -123,8 +123,11 @@ configured list, or the service opened it for an agent. Everything else is **ext
 - Each update gets a review, posted on the PR and in Relay. Nobody is asked to fix anything, and the merger refuses
   external reviews itself instead of relying on the steps before it. Thomas can still merge one by hand.
 - External code must not reach a reviewer that has a shell and Thomas's credentials, since its text could instruct that
-  reviewer. These reviews use Pi limited to our read-only file and diff tools, and never run the PR's code. Until that
-  reviewer exists (milestone 2), external PRs are announced in Relay and wait.
+  reviewer. These reviews use Pi with nothing but our tools, which read the commit from git's storage. The PR's code is
+  never written out as files or run. Switchboard refuses the task if it can't limit Pi like this.
+- The report goes on the PR only. The Relay post has the verdict and a link, because agents act on what they read there.
+- The reviewer still sees Pi's own system prompt, which names Thomas's machines and user. It holds no Relay messages.
+- Anyone can open a PR, so all external reviews together get 20 rounds a day (`external_per_day`).
 
 ### Changes that bypassed review
 
