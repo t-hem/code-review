@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import signal
 
 import httpx
 import uvicorn
@@ -29,6 +30,39 @@ def secret(name: str) -> str:
     return path.read_text().strip()
 
 
+class Server(uvicorn.Server):
+    def __init__(self, app, port: int, **options):
+        super().__init__(
+            uvicorn.Config(
+                app, host="127.0.0.1", port=port, log_level="warning", timeout_graceful_shutdown=5, **options
+            )
+        )
+
+    @contextlib.contextmanager
+    def capture_signals(self):
+        yield  # there are two servers in this process, so `run` handles the signals
+
+
+async def run(servers: list[Server], jobs: list) -> None:
+    """Run everything until a signal to stop, or until one of them ends, which is a fault."""
+    stop = asyncio.Event()
+    for name in (signal.SIGTERM, signal.SIGINT):
+        asyncio.get_running_loop().add_signal_handler(name, stop.set)
+    serving = [asyncio.create_task(server.serve()) for server in servers]
+    working = [asyncio.create_task(job) for job in jobs]
+    stopping = asyncio.create_task(stop.wait())
+    done, _ = await asyncio.wait([*serving, *working, stopping], return_when=asyncio.FIRST_COMPLETED)
+    for server in servers:
+        server.should_exit = True
+    for task in [*working, stopping]:
+        task.cancel()
+    await asyncio.gather(*serving, *working, stopping, return_exceptions=True)
+    if stopping not in done:
+        for task in done:
+            task.result()
+        raise RuntimeError("a part of the service ended by itself")
+
+
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     for noisy in ("httpx", "mcp"):
@@ -40,11 +74,8 @@ async def main() -> None:
     github = GitHub(config.app_id, secret("github-app.pem"))
     board = Switchboard(config.switchboard, secret("intake-key"))
     service = Service(config, store, github, board, Checkouts(config.data, github.token))
-    app = build(store, config.port).streamable_http_app()
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=config.port, log_level="warning"))
-    web = uvicorn.Server(
-        uvicorn.Config(build_web(service), host="127.0.0.1", port=config.web_port, log_level="warning")
-    )
+    server = Server(build(store, config.port).streamable_http_app(), config.port)
+    web = Server(build_web(service), config.web_port, lifespan="off")
     relay = RelayClient(config.relay, secret("relay-token"))
 
     async def comment(key: str, payload: dict, maybe: bool) -> str:
@@ -94,21 +125,12 @@ async def main() -> None:
             await asyncio.sleep(config.poll)
 
     connecting = asyncio.create_task(relay.connect(wait=True))
-    listening = asyncio.create_task(listen())
-    tasks = [
-        asyncio.create_task(work()),
-        asyncio.create_task(server.serve()),
-        asyncio.create_task(web.serve()),
-        listening,
-    ]
-    done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-    for task in [*tasks, connecting]:
-        task.cancel()
-    await asyncio.gather(*tasks, connecting, return_exceptions=True)
-    with contextlib.suppress(Exception):
-        await relay.close()
-    for task in done:
-        task.result()
+    try:
+        await run([server, web], [work(), listen()])
+    finally:
+        connecting.cancel()
+        with contextlib.suppress(Exception):
+            await relay.close()
 
 
 if __name__ == "__main__":
