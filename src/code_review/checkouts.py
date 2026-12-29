@@ -4,8 +4,9 @@ import base64
 import os
 import pathlib
 import subprocess
+import threading
 
-PLAIN = ("--literal-pathspecs", "-c", "core.quotePath=false")
+READ_LIMIT = 5_000_000  # bytes
 
 
 class Checkouts:
@@ -103,21 +104,47 @@ class Checkouts:
 
     def files(self, repo: str, sha: str, folder: str = "") -> str:
         where = [folder.strip("/") + "/"] if folder.strip("/.") else []
-        return self._git(self._mirror(repo), *PLAIN, "ls-tree", "-r", "--name-only", sha, "--", *where)
+        return self._read(repo, "ls-tree", "-r", "--name-only", sha, "--", *where)
 
     def text(self, repo: str, sha: str, path: str) -> str:
-        return self._git(self._mirror(repo), "cat-file", "blob", f"{sha}:{path}")
+        return self._read(repo, "cat-file", "blob", f"{sha}:{path}")
 
     def diff(self, repo: str, base: str, sha: str, path: str = "") -> str:
         where = [path] if path else []
         options = ["--no-ext-diff", "--no-textconv", "--no-color"]
-        return self._git(self._mirror(repo), *PLAIN, "diff", *options, f"{base}...{sha}", "--", *where)
+        return self._read(repo, "diff", *options, f"{base}...{sha}", "--", *where)
 
     def search(self, repo: str, sha: str, words: str, folder: str = "") -> str:
         where = [folder] if folder else []
-        return self._git(
-            self._mirror(repo), *PLAIN, "grep", "-nIF", "-e", words, sha, "--", *where, fine=(0, 1)
-        ).replace(f"{sha}:", "")
+        found = self._read(repo, "grep", "-nIF", "-e", words, sha, "--", *where, fine=(0, 1))
+        return found.replace(f"{sha}:", "")
+
+    def _read(self, repo: str, *args: str, fine=(0,)) -> str:
+        """The start of what git prints. Nobody promises that a stranger's file has a sensible size."""
+        command = [
+            "git",
+            "--literal-pathspecs",
+            "-c",
+            "core.quotePath=false",
+            "-C",
+            str(self._mirror(repo)),
+            *args,
+        ]
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+            limit = threading.Timer(60, process.kill)
+            limit.start()
+            try:
+                out = process.stdout.read(READ_LIMIT + 1)
+                if len(out) > READ_LIMIT:
+                    process.kill()
+                    return out[:READ_LIMIT].decode(errors="replace") + "\n[cut: too large to show the rest]"
+            finally:
+                process.stdout.close()
+                process.wait()
+                limit.cancel()
+        if process.returncode not in fine:
+            raise RuntimeError(f"git {args[0]} found nothing")
+        return out.decode(errors="replace")
 
     def remove(self, repo: str, review: int) -> None:
         tree = self.root / "trees" / str(review)
@@ -132,7 +159,7 @@ class Checkouts:
     def _mirror(self, repo: str) -> pathlib.Path:
         return self.root / "mirrors" / (repo.replace("/", "__") + ".git")
 
-    def _git(self, folder: pathlib.Path, *args: str, env: dict | None = None, fine=(0,)) -> str:
+    def _git(self, folder: pathlib.Path, *args: str, env: dict | None = None) -> str:
         command = ["git", "-c", "core.hooksPath=/dev/null", "-C", str(folder), *args]
         done = subprocess.run(
             command,
@@ -143,6 +170,6 @@ class Checkouts:
             env=env,
             timeout=300,
         )
-        if done.returncode not in fine:
+        if done.returncode:
             raise RuntimeError(f"git {args[0]} failed: {done.stderr.strip()[:300]}")
         return done.stdout

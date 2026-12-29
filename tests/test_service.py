@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import json
 import pathlib
 import subprocess
@@ -8,12 +9,13 @@ import httpx
 import pytest
 from relay_client import ToolResult
 
+from code_review import checkouts
 from code_review.checkouts import Checkouts
 from code_review.config import Config, Project
 from code_review.github import NotMergeable
 from code_review.relay import answer, parse
-from code_review.service import REMIND_AFTER, ROUND_LIMIT, Service
-from code_review.store import Store
+from code_review.service import EXTERNAL_AT_ONCE, MAX_SESSIONS, REMIND_AFTER, ROUND_LIMIT, Service
+from code_review.store import Refused, Store
 from code_review.switchboard import Unknown
 
 ROOT = pathlib.Path(__file__).parent.parent
@@ -264,6 +266,9 @@ def test_a_forks_commit_is_fetched_and_read_from_git(w, tmp_path):
     assert trees.search("o/r", sha, "[x]") == "ü.txt:1:needle [x]\n"
     assert trees.search("o/r", sha, "nowhere") == ""
     assert "+needle" in trees.diff("o/r", base, sha) and "needle" not in trees.diff("o/r", base, sha, "link")
+    checkouts.READ_LIMIT = 5
+    assert trees.text("o/r", sha, "ü.txt").startswith("needl\n[cut")
+    checkouts.READ_LIMIT = 5_000_000
     for path in ("../config", "/etc/passwd", "--help", ""):
         with pytest.raises(RuntimeError):
             trees.text("o/r", sha, path)
@@ -622,3 +627,43 @@ def test_a_push_right_after_a_result_does_not_hide_the_result(w):
     assert {"o/r#1 r6", "o/r#1 paused r6"} <= set(w.outbox())
     assert "check o/r#1 r6" in w.outbox("check")
     assert w.store.current_round(1)["number"] == 6
+
+
+def test_reviewers_that_only_wait_make_room_but_not_for_strangers(w):
+    object.__setattr__(w.service.config, "external", True)
+    sha = w.commit("fix", "b.txt", "1")
+    git(w.origin, "update-ref", "refs/pull/1/head", sha)
+
+    def finish(number):
+        review = w.store.db.execute("SELECT id FROM reviews WHERE pr=?", (number,)).fetchone()[0]
+        w.store.submit(review, sha, "ok", [], [])
+
+    for number in range(1, 5):
+        w.github.add(number, "fix", login="stranger")
+    w.tick()
+    assert len(w.board.running()) == EXTERNAL_AT_ONCE
+    for number in range(1, 4):
+        finish(number)
+    w.tick()
+    finish(4)
+    for number in range(5, 11):
+        w.github.add(number, "fix", login="stranger")
+    for _ in range(3):
+        w.tick()
+        for task in w.board.running():
+            number = int(w.board.tasks[task]["label"].split("#")[1])
+            with contextlib.suppress(Refused):  # finished before
+                finish(number)
+    w.tick()
+    assert len(w.board.running()) == MAX_SESSIONS
+    w.github.mergeable = False  # so that ours stay open
+    for number in range(20, 20 + MAX_SESSIONS):
+        w.github.add(number, "fix")
+    w.tick()
+    ours = {t for t in w.board.running() if int(w.board.tasks[t]["label"].split("#")[1]) >= 20}
+    assert len(ours) == len(w.board.running()) == MAX_SESSIONS
+    for number in range(20, 20 + MAX_SESSIONS):
+        finish(number)
+    w.github.add(11, "fix", login="stranger")
+    w.tick()
+    assert set(w.board.running()) == ours

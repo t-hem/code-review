@@ -88,3 +88,12 @@ def test_allow_more_rounds(web):
     assert web.post("/reviews/1/continue").status_code == 403
     assert web.post("/reviews/1/continue", headers=HERE).status_code == 303
     assert "Allow more rounds" not in web.get("/reviews/1").text
+
+
+def test_someone_elses_pr_shows_its_state(web):
+    w = web.w  # noqa: F811
+    review = w.store.create_review("o/r", 5, "external")
+    assert "Waiting (someone else" in web.get("/").text
+    w.store.start_round(review, "a" * 40)
+    w.store.submit(review, "a" * 40, "ok", [], [])
+    assert "(someone else" in web.get("/").text and "Waiting (someone" not in web.get("/").text
