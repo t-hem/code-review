@@ -89,6 +89,8 @@ class Service:
     def __init__(self, config: Config, store: Store, github: GitHub, board: Switchboard, trees: Checkouts):
         self.config, self.store, self.github, self.board, self.trees = config, store, github, board, trees
         self.outbox = Outbox(store)
+        if config.weekly:
+            hygiene.last_due(config.weekly, time.time())  # refuses to start with a schedule it can't read
         self.checkup_wanted, self._weekly_again = False, 0.0
 
     def tick(self) -> None:
@@ -102,7 +104,10 @@ class Service:
         pulls = {p["number"]: p for p in self.github.pulls(project.repo) if p["base"]["ref"] == project.base}
         for review in self._all("SELECT * FROM reviews WHERE repo=? AND state='open'", project.repo):
             if review["pr"] is not None and review["pr"] not in pulls:
-                self._closed(project, review)
+                try:
+                    self._closed(project, review)
+                except Exception:  # tried again on the next pass
+                    log.exception("%s #%s: could not be closed", project.repo, review["pr"])
         self.trees.fetch(project.repo)
         for pull in pulls.values():
             try:
@@ -251,14 +256,12 @@ class Service:
         session = self._session(review["id"])
         if session and session["task"]:
             session = self._watch(session)
-        if round_["asked"] and session and session["session"]:
+        if round_["asked"] and session:
             waited = time.time() - round_["asked"]
             whole = review["pr"] is None
             if waited < (FULL_LIMIT if whole else ROUND_LIMIT):
-                if (
-                    waited > (FULL_REMIND_AFTER if whole else REMIND_AFTER)
-                    and round_["reminded"] != round_["asked"]
-                ):
+                late = waited > (FULL_REMIND_AFTER if whole else REMIND_AFTER)
+                if late and session["session"] and round_["reminded"] != round_["asked"]:
                     self._remind(session, round_)
                 return  # under way
             log.warning("%s %s: the reviewer took too long", project.repo, review["pr"] or review["branch"])
@@ -378,6 +381,9 @@ class Service:
     def _watch(self, session):
         """The session as Switchboard sees it now, or None once it can't go on."""
         task = self.board.task(session["task"])
+        if task is None:
+            self.store.end_session(session["id"])
+            return None
         execution = task.get("execution") or {}
         if execution.get("status") in ("complete", "error") or task["status"] in (
             "completed",
@@ -403,7 +409,10 @@ class Service:
         for session in self._all(
             "SELECT * FROM sessions WHERE state='active' AND used<?", time.time() - IDLE_LIMIT
         ):
-            self._stop(session)
+            try:
+                self._stop(session)
+            except httpx.HTTPError as error:  # tried again on the next pass
+                log.warning("task %s could not be stopped: %s", session["task"], error)
 
     # -- reporting and merging ----------------------------------------------------------------
 
@@ -548,7 +557,10 @@ class Service:
         self.checkup(name)
         for project in self.config.projects:
             if project.full_weekly:
-                self._weekly_full(project)
+                try:
+                    self._weekly_full(project)
+                except Exception:
+                    log.exception("%s: the weekly full review did not start", project.repo)
 
     def _weekly_full(self, project: Project) -> None:
         last = self._one(
@@ -587,13 +599,14 @@ class Service:
             lambda sha: self.trees.pushed(repo, sha),
             time.time(),
             self.config.idle_days,
+            set(kept),
         )
         setting = self._keep_deleting_branches(repo)
         result = {"items": items, "missing": missing, "setting": setting}
-        text = hygiene.describe(repo, items, missing, setting)
+        text, cut = hygiene.describe(repo, items, missing, setting)
         if text:
             payload = {"text": text, "agent": None, "application": project.application}
-            if len(items) > 20:
+            if cut:
                 payload |= {"file": json.dumps(result, indent=1), "name": f"{repo.split('/')[1]}-check.json"}
             self.outbox.add(f"{repo} check {due}", "relay", payload)
         self._run(

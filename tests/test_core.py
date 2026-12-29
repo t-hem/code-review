@@ -107,3 +107,14 @@ def test_switchboard_launch():
     with pytest.raises(Unknown) as unknown:
         client(502, {"id": "t"}).launch()
     assert unknown.value.task == "t"
+
+
+def test_switchboard_task_that_is_gone():
+    gone = httpx.MockTransport(lambda request: httpx.Response(404))
+    board = Switchboard("http://s", "k", transport=gone)
+    assert board.task("t") is None
+    board.stop("t")
+    broken = Switchboard("http://s", "k", transport=httpx.MockTransport(lambda request: httpx.Response(500)))
+    for call in (broken.task, broken.stop):
+        with pytest.raises(httpx.HTTPStatusError):
+            call("t")

@@ -707,3 +707,56 @@ def test_failed_full_review_is_reported_and_can_start_again(w):
             w.board.stop(task)
     assert "could not be completed" in w.outbox()["o/r master full review 1"]["text"]
     assert w.service.start_full("o/r") == review
+
+
+def test_a_reviewer_that_cannot_be_stopped_holds_up_nothing_else(w, monkeypatch):
+    first, second = w.commit("one", "b.txt", "1"), w.commit("two", "c.txt", "1")
+    w.github.add(1, "one")
+    w.github.add(2, "two")
+    w.tick()
+    w.store.submit(1, first, "ok", [], [])
+    w.github.open[2]["state"] = "closed"
+    stop = w.board.stop
+
+    def refuse(task):
+        if task == "t1":
+            raise httpx.ConnectError("away")
+        stop(task)
+
+    monkeypatch.setattr(w.board, "stop", refuse)
+    w.tick()
+    assert w.github.merges == [(1, first)]
+    w.store.db.execute("UPDATE sessions SET used=0")
+    w.service.stop_idle()
+    monkeypatch.setattr(w.board, "stop", stop)
+    w.tick()
+    assert not w.board.running() and second
+
+
+def test_a_reviewer_that_never_gets_a_session_is_replaced(w):
+    w.commit("fix", "b.txt", "1")
+    w.github.add(1, "fix")
+    launch, task = w.board.launch, w.board.task
+    w.board.launch = lambda **request: launch(**request) | {"sessionId": None}
+    w.board.task = lambda t: {"status": "queued", "execution": {}}
+    w.tick()
+    w.tick()
+    assert len(w.board.tasks) == 1
+    w.store.db.execute("UPDATE rounds SET asked=asked-?", (REMIND_AFTER + 1,))
+    w.tick()
+    assert not w.board.sent
+    w.store.db.execute("UPDATE rounds SET asked=asked-?", (ROUND_LIMIT,))
+    w.board.launch, w.board.task = launch, task
+    w.board.task = lambda t: task(t) if t != "t0" else {"status": "queued", "execution": {}}
+    w.tick()
+    assert w.board.running() == ["t1"]
+
+
+def test_a_task_switchboard_forgot_is_replaced(w):
+    w.commit("fix", "b.txt", "1")
+    w.github.add(1, "fix")
+    w.tick()
+    task = w.board.task
+    w.board.task = lambda t: None if t == "t0" else task(t)
+    w.tick()
+    assert len(w.board.tasks) == 2

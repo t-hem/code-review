@@ -5,6 +5,7 @@ It reports and never deletes anything."""
 import calendar
 import json
 import pathlib
+import re
 import socket
 import subprocess
 import time
@@ -19,6 +20,8 @@ DAY = 24 * 3600
 
 def last_due(schedule: str, now: float) -> float:
     """The newest time not after `now` that fits a schedule such as `Sun 22:00`, in local time."""
+    if not re.fullmatch(rf"({'|'.join(DAYS)}) ([01]\d|2[0-3]):[0-5]\d", schedule):
+        raise ValueError(f"weekly must look like `Sun 22:00`, not `{schedule}`")
     day, clock = schedule.split()
     hour, minute = map(int, clock.split(":"))
     today = time.localtime(now)
@@ -66,16 +69,19 @@ def scan(hosts: list[str], kept: dict[str, list]) -> tuple[dict[str, dict], dict
     )
 
 
-def candidates(repo, base, pulls, remote, hosts, pushed, now, days) -> list[dict]:
+def candidates(repo, base, pulls, remote, hosts, pushed, now, days, keeping=()) -> list[dict]:
     """Everything of one repository that nobody has touched for `days`.
 
     `remote` lists the branches on GitHub, `hosts` is what `scan` found, and `pushed` says whether a commit is on GitHub.
+    `keeping` holds what somebody asked to keep, as pairs of name and commit.
     """
     old, out = now - days * DAY, []
     open_branches = {p["head"]["ref"] for p in pulls}
     kept = {b["name"] for b in remote if b["kept"]}
 
     def add(where, what, name, at, risk="", sha=""):
+        if (name, sha) in keeping:
+            return
         out.append({"where": where, "what": what, "name": name, "at": at, "risk": risk, "sha": sha})
 
     for p in pulls:
@@ -106,6 +112,14 @@ def candidates(repo, base, pulls, remote, hosts, pushed, now, days) -> list[dict
                 elif t["dirty"] and t["at"] < old and not t["used"] and t["branch"] not in keep:
                     risk = f"{t['dirty']} uncommitted file{'s' * (t['dirty'] != 1)}"
                     add(place(t["path"]), "worktree", t["branch"] or t["sha"][:7], t["at"], risk)
+                alone = sum(not pushed(sha) for sha in t["alone"])
+                if alone and not t["missing"] and t["at"] < old and not t["used"]:
+                    risk = f"{alone} commit{'s' * (alone != 1)} on no branch and not on GitHub"
+                    add(place(t["path"]), "worktree at", t["sha"][:7], t["at"], risk, t["sha"])
+            if clone["stashes"] and (at := int(clone["stashes"][0][1])) < old:
+                count = len(clone["stashes"])
+                risk = f"{count} stashed change{'s' * (count != 1)}"
+                add(place(clone["path"]), "git", "stash", at, risk, clone["stashes"][0][0])
             for b in clone["branches"]:
                 alone = sum(not pushed(sha) for sha in b["alone"])
                 if b["at"] >= old or b["kept"] or b["name"] in open_branches | used and not alone:
@@ -121,8 +135,8 @@ def candidates(repo, base, pulls, remote, hosts, pushed, now, days) -> list[dict
     return out
 
 
-def describe(repo: str, items: list[dict], missing: dict[str, str], setting: str) -> str:
-    """The Relay post, or nothing if there is nothing to say."""
+def describe(repo: str, items: list[dict], missing: dict[str, str], setting: str) -> tuple[str, bool]:
+    """The Relay post, or nothing if there is nothing to say, and whether the list didn't fit in it."""
     lines = []
     for host, why in missing.items():
         lines.append(f"- {host} {quiet(why)}, so this list lacks whatever is there.")
@@ -135,7 +149,7 @@ def describe(repo: str, items: list[dict], missing: dict[str, str], setting: str
             f"- {quiet(i['where'])}: {i['what']} `{quiet(i['name'])}`, idle since {since}, {quiet(risk)}"
         )
     if not lines:
-        return ""
+        return "", False
     shown = lines[:25] + ([f"- and {len(lines) - 25} more in the attached file"] if len(lines) > 25 else [])
     end = (
         "\nFor each one, please finish it, delete it once nothing would be lost, or keep it by sending me: "
@@ -143,4 +157,4 @@ def describe(repo: str, items: list[dict], missing: dict[str, str], setting: str
         if items
         else ""
     )
-    return f"Weekly check of {repo}\n" + "\n".join(shown) + end
+    return f"Weekly check of {repo}\n" + "\n".join(shown) + end, len(lines) > 25

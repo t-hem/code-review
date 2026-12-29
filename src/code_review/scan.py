@@ -67,6 +67,11 @@ def worktrees(folder, used):
             log = (git(path, "rev-parse", "--path-format=absolute", "--git-path", "logs/HEAD") or "").strip()
             times = [modified(os.path.join(path, c[3:])) for c in changed[:2000]]
             tree |= {"dirty": len(changed), "at": max([modified(log), *times])}
+        # Commits that only this folder leads to, since it is on no branch.
+        lost = (
+            "" if tree["branch"] else git(folder, "rev-list", tree["sha"], "--not", "--branches", "--remotes")
+        )
+        tree["alone"] = (lost or "").split()[:1000]
         tree["used"] = any(u == path or u.startswith(path + "/") for u in used)
         out.append(tree)
     return out
@@ -100,4 +105,6 @@ def main(repos):
             path = trees[0]["path"] if trees else folder
             out.append({"repo": repo, "path": path, "worktrees": trees})
             out[-1]["branches"] = branches(folder, repos[repo])
+            stashes = (git(folder, "stash", "list", "--format=%H %ct") or "").splitlines()
+            out[-1]["stashes"] = [line.split() for line in stashes]
     json.dump({"at": time.time(), "home": os.path.expanduser("~"), "clones": out}, sys.stdout)

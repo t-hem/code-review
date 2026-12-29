@@ -15,6 +15,21 @@ HOST = socket.gethostname()
 OLD = str(int(time.time()) - 40 * hygiene.DAY)
 
 
+def test_a_bad_schedule_is_refused():
+    for bad in ("Sunday 22:00", "sun 22:00", "22:00", "Sun 24:00"):
+        with pytest.raises(ValueError, match="must look like"):
+            hygiene.last_due(bad, 0)
+
+
+def test_the_post_says_when_it_was_cut():
+    item = {"where": "h", "what": "branch", "name": "b", "at": 1, "risk": "", "sha": "s"}
+    text, cut = hygiene.describe("o/r", [item] * 25, {}, "")
+    assert not cut and "attached" not in text
+    text, cut = hygiene.describe("o/r", [item] * 25, {"away": "can't be reached"}, "")
+    assert cut and "1 more in the attached file" in text
+    assert hygiene.describe("o/r", [], {}, "") == ("", False)
+
+
 def at(text):
     return time.mktime(time.strptime(text, "%Y-%m-%d %H:%M"))
 
@@ -50,6 +65,10 @@ def home(w, tmp_path, monkeypatch):  # noqa: F811
     (home / "wt" / "notes.txt").write_text("x")
     git(clone, "worktree", "add", "-q", "--detach", str(home / "gone"))
     subprocess.run(["rm", "-r", str(home / "gone")], check=True)
+    git(clone, "worktree", "add", "-q", "--detach", str(home / "loose"))
+    git(home / "loose", "commit", "-q", "--allow-empty", "-m", "loose")
+    (clone / "a.txt").write_text("changed")
+    git(clone, "stash", "-q")
     for folder, _, files in os.walk(home):
         for name in files:
             os.utime(os.path.join(folder, name), (int(OLD), int(OLD)))
@@ -83,6 +102,9 @@ def test_forgotten_work_is_listed_and_kept_branches_are_not(w, home):  # noqa: F
     assert found[(HOST, "worktree", "wt")] == "1 uncommitted file"
     assert (HOST, "branch", "master") not in found
     assert [r for (_, what, _), r in found.items() if what == "worktree" and "gone" in r]
+    ((loose, risk),) = [(n, r) for (_, what, n), r in found.items() if what == "worktree at"]
+    assert risk == "1 commit on no branch and not on GitHub"
+    assert found[(HOST, "git", "stash")] == "1 stashed change"
     assert "not merged" in found[("GitHub", "branch", "stale")]
     text = w.outbox()["o/r check one"]["text"]
     assert "away can't be reached" in text and "retain r <branch>" in text
@@ -90,9 +112,12 @@ def test_forgotten_work_is_listed_and_kept_branches_are_not(w, home):  # noqa: F
     assert parse("retain r demo") == ("retain", "r", "demo")
     assert "leaves demo alone" in w.service.command("agt_1", "retain", "r", "demo")
     assert "leaves stale alone" in w.service.command("agt_1", "retain", "r", "stale")
+    assert "leaves stash alone" in w.service.command("agt_1", "retain", "r", "stash")
+    assert f"leaves {loose} alone" in w.service.command("agt_1", "retain", "r", loose)
     assert "know no branch" in w.service.command("agt_1", "retain", "r", "nope")
     w.service.checkup("two")
     left = names(w)
+    assert not [k for k in left if k[2] in ("stash", loose)]
     assert (HOST, "branch", "demo") in found and (HOST, "branch", "demo") not in left
     assert ("GitHub", "branch", "stale") not in left and ("GitHub", "branch", "retired") in left
     # Another branch that takes the name of a kept one is not kept.
