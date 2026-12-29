@@ -434,3 +434,39 @@ def test_hook(tmp_path, w):
         subprocess.run(install, check=False, capture_output=True).returncode
         and "someone else's" in hook.read_text()
     )
+
+
+def test_odd_commits_do_not_stop_the_watch(w):
+    w.tick()
+    git(w.origin, "commit", "-q", "--allow-empty", "-m", "a\x1fb\x1fc @here")
+    git(w.origin, "commit", "-q", "--allow-empty", "--allow-empty-message", "-m", "")
+    latin = ["-c", "i18n.commitEncoding=latin-1", "commit", "-q", "--allow-empty", "-F", "-"]
+    subprocess.run(
+        ["git", "-C", str(w.origin), "-c", "user.name=t", "-c", "user.email=t@x", *latin],
+        input=b"\xff\xfe",
+        check=True,
+    )
+    w.tick()
+    (found,) = incidents(w)
+    assert [c["subject"] for c in found][:2] == ["a\x1fb\x1fc @here", ""] and len(found) == 3
+    w.commit("master", "a.txt", "next\n")
+    w.tick()
+    assert len(incidents(w)) == 2
+
+
+def test_a_lost_starting_point_is_reported_and_the_watch_goes_on(w):
+    w.tick()
+    w.store.db.execute("UPDATE watched SET sha=?", ("d" * 40,))
+    w.tick()
+    w.commit("master", "a.txt", "next\n")
+    w.tick()
+    assert [len(found) for found in incidents(w)] == [0, 1]
+
+
+def test_merge_message_lists_open_findings(w):
+    sha = w.commit("fix", "b.txt", "1")
+    w.github.add(1, "fix")
+    w.tick()
+    w.store.submit(1, sha, "ok", [{**BUG, "severity": "medium"}], [])
+    w.tick()
+    assert "CR-001 (medium)" in w.outbox()["o/r#1 merged"]["text"]
