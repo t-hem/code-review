@@ -3,7 +3,7 @@ import json
 from starlette.testclient import TestClient
 
 from code_review.origin import OURS
-from code_review.reviewer_mcp import build
+from code_review.reviewer_mcp import build_app
 from code_review.store import Store
 
 
@@ -15,7 +15,7 @@ def test_token_decides_the_review(tmp_path):
     for token, review in (("one", first), ("two", second)):
         store.add_session(review, token)
     store.end_session(store.add_session(first, "old"))
-    app = build(store, 7810).streamable_http_app()
+    app = build_app(store, 7810)
 
     with TestClient(app, base_url="http://127.0.0.1:7810") as http:
 
@@ -33,6 +33,7 @@ def test_token_decides_the_review(tmp_path):
             text = result["content"][0]["text"]
             return result.get("isError", False), text
 
+        assert http.get("/mcp", headers={"Accept": "text/event-stream"}).status_code == 405
         error, text = call("one", "get_review_context")
         assert not error and json.loads(text)["sha"] == "a"
         assert json.loads(call("two", "get_review_context")[1])["sha"] == "b"

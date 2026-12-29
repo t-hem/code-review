@@ -5,6 +5,9 @@ from typing import Literal
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import BaseModel
+from starlette.applications import Starlette
+from starlette.responses import Response
+from starlette.routing import Route
 
 from .store import Refused, Store
 
@@ -71,3 +74,15 @@ def build(store: Store, port: int) -> FastMCP:
             raise ToolError(str(error)) from None
 
     return server
+
+
+def build_app(store: Store, port: int) -> Starlette:
+    app = build(store, port).streamable_http_app()
+
+    async def refuse(request) -> Response:
+        """A client may listen for messages from the server, and MCP lets a server without any refuse. We send none,
+        and an open stream would keep the service from stopping."""
+        return Response(status_code=405, headers={"Allow": "POST"})
+
+    app.router.routes.insert(0, Route("/mcp", refuse, methods=["GET"]))
+    return app
