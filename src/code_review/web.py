@@ -162,7 +162,10 @@ def build(service: Service) -> Starlette:
                 tone(x["state"], words[x["state"]]),
                 when(x["created"]),
             ]
-            + [escape(x["summary"] or "")]
+            + [
+                (f'<p class="dim">Asked to look at: {escape(x["focus"])}</p>' if x["focus"] else "")
+                + escape(x["summary"] or "")
+            ]
             for x in query("SELECT * FROM rounds WHERE review=? ORDER BY number DESC", number)
         ]
         body += "<h2>Rounds</h2>" + table(["", "Commit", "Result", "Started", "Summary"], rounds, "None yet.")
@@ -211,9 +214,12 @@ def build(service: Service) -> Starlette:
     async def full(request: Request):
         if not same_site(request):
             return refuse("Use the button on the page.", 403)
-        if int(request.headers.get("content-length") or 0) > 50_000:
-            return refuse("That text is too long.", 413)
-        form = {k: v[0] for k, v in parse_qs((await request.body()).decode(errors="replace")).items()}
+        body = b""
+        async for part in request.stream():
+            body += part
+            if len(body) > 50_000:
+                return refuse("That text is too long.", 413)
+        form = {k: v[0] for k, v in parse_qs(body.decode(errors="replace")).items()}
         made = await asyncio.to_thread(
             service.start_full, form.get("repo", ""), form.get("branch", ""), form.get("focus", "")
         )

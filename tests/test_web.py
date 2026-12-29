@@ -107,6 +107,8 @@ def test_start_full_review(web):
     done = web.post("/full", data=form, headers=HERE)
     assert done.status_code == 303 and done.headers["location"] == "/reviews/1"
     assert w.store.current_round(1)["focus"] == "<b>x</b> & y"
+    assert "&lt;b&gt;x&lt;/b&gt; &amp; y" in web.get("/reviews/1").text
+    assert web.post("/full", content=iter([b"x" * 30_000] * 2), headers=HERE).status_code == 413
     assert web.post("/full", data=form, headers=HERE).status_code == 409
     assert web.post("/full", data=form | {"branch": "<i>"}, headers=HERE).status_code == 409
     for path in ("/", "/reviews/1"):
