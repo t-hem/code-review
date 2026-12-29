@@ -12,7 +12,7 @@ from code_review.checkouts import Checkouts
 from code_review.config import Config, Project
 from code_review.github import NotMergeable
 from code_review.relay import answer, parse
-from code_review.service import REMIND_AFTER, Service
+from code_review.service import REMIND_AFTER, ROUND_LIMIT, Service
 from code_review.store import Store
 from code_review.switchboard import Unknown
 
@@ -82,6 +82,7 @@ class FakeGitHub:
 
 class FakeBoard:
     def __init__(self):
+        self.delivers = "queued"
         self.tasks, self.sent, self.unknown, self.launches = {}, [], False, 0
 
     def launch(self, **request):
@@ -108,7 +109,7 @@ class FakeBoard:
 
     def deliver(self, task, session, content, key):
         self.sent.append((task, key))
-        return {"state": "queued"}
+        return {"state": self.delivers}
 
     def stop(self, task):
         self.tasks[task] |= {"status": "cancelled", "end": "complete"}
@@ -500,3 +501,23 @@ def test_an_older_database_gets_the_new_column(tmp_path):
     path = tmp_path / "r.db"
     Store(path).db.execute("ALTER TABLE rounds DROP COLUMN reminded")
     assert Store(path).db.execute("SELECT reminded FROM rounds").fetchall() == []
+
+
+def test_a_reviewer_that_cannot_be_reminded_is_replaced(w):
+    w.commit("fix", "b.txt", "1")
+    w.github.add(1, "fix")
+    w.tick()
+    w.store.db.execute("UPDATE rounds SET asked=asked-?", (REMIND_AFTER + 1,))
+    w.board.delivers = "failed"
+    w.tick()
+    w.tick()
+    assert w.board.launches == 2 and len(w.board.running()) == 1
+
+
+def test_no_reminder_after_the_limit(w):
+    w.commit("fix", "b.txt", "1")
+    w.github.add(1, "fix")
+    w.tick()
+    w.store.db.execute("UPDATE rounds SET asked=asked-?", (ROUND_LIMIT + 1,))
+    w.tick()
+    assert not w.board.sent and w.board.launches == 2

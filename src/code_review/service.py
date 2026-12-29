@@ -150,9 +150,9 @@ class Service:
             session = self._watch(session)
         if round_["asked"] and session and session["session"]:
             waited = time.time() - round_["asked"]
-            if waited > REMIND_AFTER and round_["reminded"] != round_["asked"]:
-                self._remind(session, round_)
             if waited < ROUND_LIMIT:
+                if waited > REMIND_AFTER and round_["reminded"] != round_["asked"]:
+                    self._remind(session, round_)
                 return  # under way
             log.warning("%s #%s: the reviewer took too long", project.repo, review["pr"])
             self._stop(session)
@@ -185,7 +185,9 @@ class Service:
         )
         # The key names the request it is about, so that a repeat after a lost answer is not a second reminder.
         key = f"reminder-{round_['id']}-{session['id']}-{int(round_['asked'])}"
-        self.board.deliver(session["task"], session["session"], text, key)
+        if self.board.deliver(session["task"], session["session"], text, key)["state"] == "failed":
+            self._stop(session)  # the next pass starts a new reviewer
+            return
         self._run("UPDATE rounds SET reminded=asked WHERE id=?", round_["id"])
 
     def _launch(self, project: Project, review, round_, session) -> None:
