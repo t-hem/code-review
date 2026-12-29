@@ -48,7 +48,7 @@ def post(
         next_step = "It will be merged automatically once the other checks pass."
     else:
         next_step = "Push the fix to this PR to start another round."
-    short = quiet(" ".join(summary.split()))
+    short = quiet(" ".join(summary.split())) if origin == OURS else "The report is on the PR."
     short = short if len(short) <= 600 else short[:600] + "…"
     head = " · ".join(part for part in (mention, f"{repo} #{pr}", f"Round {number}", f"`{sha[:7]}`") if part)
     return f"{head}\n{VERDICTS[verdict]}. {short}\n{next_step}\nhttps://github.com/{repo}/pull/{pr}"

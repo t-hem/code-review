@@ -3,7 +3,7 @@ import json
 from starlette.testclient import TestClient
 
 from code_review.origin import OURS
-from code_review.reviewer_mcp import build_app
+from code_review.reviewer_mcp import PAGE, build_app, page
 from code_review.store import Store
 
 
@@ -44,3 +44,13 @@ def test_token_decides_the_review(tmp_path):
         error, text = call("one", "submit_review", sha="a", summary="s", findings=[], prior=[])
         assert not error and json.loads(text)["verdict"] == "clear"
     assert store.may_merge(first, "a") and not store.may_merge(second, "b")
+
+
+def test_long_text_comes_in_pages():
+    text = "\n".join(f"{n} " + "x" * 100 for n in range(1, 2001))
+    first = page(text, 1)
+    assert len(first) <= PAGE + 100 and first.startswith("1 x")
+    start = int(first.rsplit("start=", 1)[1].rstrip("]"))
+    assert page(text, start).startswith(f"{start} x")
+    assert page("", 1) == page("a", 9) == "[nothing]"
+    assert page("y" * 200_000, 1).endswith("[line cut]")
