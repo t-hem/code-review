@@ -129,6 +129,7 @@ async def main() -> None:
         await run([server, web], [work(), listen()])
     finally:
         connecting.cancel()
+        await asyncio.gather(connecting, return_exceptions=True)
         with contextlib.suppress(Exception):
             await relay.close()
 
