@@ -88,6 +88,19 @@ class Store:
             )
             return number
 
+    def retry_failed(self, review: int) -> bool:
+        """Begin a new round on the same commit, if the current one failed. Checked and done in one step, because a
+        push may start another round at the same moment."""
+        with self._transaction():
+            current = self.current_round(review)
+            if not current or current["state"] != "failed":
+                return False
+            self.db.execute(
+                "INSERT INTO rounds(review,number,sha,base,created) VALUES(?,?,?,?,?)",
+                (review, self._next("rounds", review), current["sha"], current["base"], time.time()),
+            )
+            return True
+
     def open_findings(self, review: int) -> list[dict]:
         rows = self.db.execute(
             "SELECT * FROM findings WHERE review=? AND state='open' ORDER BY number", (review,)

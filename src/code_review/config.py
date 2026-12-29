@@ -25,6 +25,9 @@ class Config:
     data: pathlib.Path = DATA
     port: int = 7810  # for the reviewers
     web_port: int = 7811
+    web_hosts: list[str] = field(
+        default_factory=lambda: ["127.0.0.1", "localhost"]
+    )  # names the page answers to
     poll: float = 20
     switchboard: str = "http://127.0.0.1:7777"
     relay: str = "http://127.0.0.1:7788"

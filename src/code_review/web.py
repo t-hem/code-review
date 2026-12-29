@@ -6,8 +6,10 @@ from html import escape
 from urllib.parse import urlsplit
 
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, PlainTextResponse, RedirectResponse
+from starlette.responses import HTMLResponse, RedirectResponse
 from starlette.routing import Route
 
 from .service import Service
@@ -161,16 +163,21 @@ def build(service: Service) -> Starlette:
         origin = request.headers.get("origin")
         return bool(origin) and urlsplit(origin).netloc == request.headers.get("host")
 
+    def refuse(words: str, status: int) -> HTMLResponse:
+        return page("Nothing changed", f'<p>{escape(words)}</p><p><a href="/">All reviews</a></p>', status)
+
     def retry(request: Request):
         if not same_site(request):
-            return PlainTextResponse("Use the button on the page.", 403)
-        service.retry(request.path_params["id"])
+            return refuse("Use the button on the page.", 403)
+        if not service.store.retry_failed(request.path_params["id"]):
+            return refuse("This review isn't waiting for a retry any more.", 409)
         return RedirectResponse(f"/reviews/{request.path_params['id']}", 303)
 
     def accept(request: Request):
         if not same_site(request):
-            return PlainTextResponse("Use the button on the page.", 403)
-        service.command("thomas", "accept", "", str(request.path_params["id"]))
+            return refuse("Use the button on the page.", 403)
+        if not service.accept(request.path_params["id"]):
+            return refuse("This incident is already closed.", 409)
         return RedirectResponse("/", 303)
 
     return Starlette(
@@ -179,5 +186,7 @@ def build(service: Service) -> Starlette:
             Route("/reviews/{id:int}", review),
             Route("/reviews/{id:int}/retry", retry, methods=["POST"]),
             Route("/incidents/{id:int}/accept", accept, methods=["POST"]),
-        ]
+        ],
+        # Another site's name can be made to point here, and would then pass for this page's own.
+        middleware=[Middleware(TrustedHostMiddleware, allowed_hosts=service.config.web_hosts)],
     )

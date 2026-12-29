@@ -131,6 +131,13 @@ class Service:
         }
         self.outbox.add(f"incident {number}", "relay", payload)
 
+    def accept(self, incident: int) -> bool:
+        done = self.store.db.execute(
+            "UPDATE incidents SET state='accepted', closed=? WHERE id=? AND state='open'",
+            (time.time(), incident),
+        )
+        return bool(done.rowcount)
+
     # -- reviewing ----------------------------------------------------------------------------
 
     def _review(self, project: Project, review, round_) -> None:
@@ -242,14 +249,6 @@ class Service:
         ):
             self._stop(session)
 
-    def retry(self, review: int) -> bool:
-        """Review the same commit again after no reviewer could finish it."""
-        current = self.store.current_round(review)
-        if not current or current["state"] != "failed":
-            return False
-        self.store.start_round(review, current["sha"], current["base"], again=True)
-        return True
-
     # -- reporting and merging ----------------------------------------------------------------
 
     def _report(self, project: Project, review, round_) -> None:
@@ -346,11 +345,11 @@ class Service:
         if name == "accept":
             if agent != "thomas":
                 return "Only Thomas can accept a change that skipped review."
-            done = self.store.db.execute(
-                "UPDATE incidents SET state='accepted', closed=? WHERE id=? AND state='open'",
-                (time.time(), int(rest)),
+            return (
+                f"Incident {rest} is closed."
+                if self.accept(int(rest))
+                else f"There is no open incident {rest}."
             )
-            return f"Incident {rest} is closed." if done.rowcount else f"There is no open incident {rest}."
         project = next(
             (
                 p

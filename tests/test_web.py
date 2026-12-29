@@ -6,12 +6,12 @@ from test_service import BUG, w  # noqa: F401 - a fixture
 
 from code_review.web import build
 
-HERE = {"origin": "http://testserver"}
+HERE = {"origin": "http://localhost"}
 
 
 @pytest.fixture
 def web(w):  # noqa: F811
-    with TestClient(build(w.service), follow_redirects=False) as client:
+    with TestClient(build(w.service), base_url="http://localhost", follow_redirects=False) as client:
         client.w = w
         yield client
 
@@ -39,7 +39,7 @@ def test_retry_only_a_failed_round(web):
     sha = w.commit("fix", "b.txt", "1")
     w.github.add(1, "fix")
     w.tick()
-    web.post("/reviews/1/retry", headers=HERE)
+    assert web.post("/reviews/1/retry", headers=HERE).status_code == 409
     assert w.store.current_round(1)["number"] == 1
     w.store.db.execute("UPDATE rounds SET state='failed'")
     assert "Try again" in web.get("/reviews/1").text
@@ -61,7 +61,12 @@ def test_accept_an_incident(web):
     assert "skipped review" in web.get("/").text
     assert web.post("/incidents/1/accept").status_code == 403
     assert web.post("/incidents/1/accept", headers=HERE).status_code == 303
+    assert web.post("/incidents/1/accept", headers=HERE).status_code == 409
     assert "skipped review" not in web.get("/").text
+
+
+def test_only_under_its_own_name(web):
+    assert web.get("/", headers={"host": "attacker.example:7811"}).status_code == 400
 
 
 def test_project_rules_reach_the_reviewer(web):
