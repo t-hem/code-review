@@ -5,6 +5,8 @@ import os
 import pathlib
 import subprocess
 
+PLAIN = ("--literal-pathspecs", "-c", "core.quotePath=false")
+
 
 class Checkouts:
     def __init__(self, root: pathlib.Path, token, url="https://github.com/{repo}.git"):
@@ -16,6 +18,22 @@ class Checkouts:
         if not mirror.exists():
             mirror.parent.mkdir(parents=True, exist_ok=True)
             subprocess.run(["git", "init", "-q", "--bare", str(mirror)], check=True, capture_output=True)
+        self._fetch(repo, "--prune", "+refs/heads/*:refs/heads/*")
+
+    def fetch_pull(self, repo: str, number: int, sha: str) -> bool:
+        """Get a pull request that may come from a fork. False if GitHub doesn't serve this commit yet."""
+        if not self._has(repo, sha):
+            self._fetch(repo, f"+refs/pull/{number}/head:refs/pull/{number}/head")
+        return self._has(repo, sha)
+
+    def _has(self, repo: str, sha: str) -> bool:
+        try:
+            self._git(self._mirror(repo), "cat-file", "-e", f"{sha}^{{commit}}")
+        except RuntimeError:
+            return False
+        return True
+
+    def _fetch(self, repo: str, *what: str) -> None:
         env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
         if token := self.token(repo):
             basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
@@ -24,13 +42,16 @@ class Checkouts:
                 "GIT_CONFIG_KEY_0": "http.extraHeader",
                 "GIT_CONFIG_VALUE_0": f"Authorization: Basic {basic}",
             }
+        options = [w for w in what if w.startswith("--")]
+        refs = [w for w in what if not w.startswith("--")]
         self._git(
-            mirror,
+            self._mirror(repo),
             "fetch",
             "-q",
-            "--prune",
+            "--no-tags",
+            *options,
             self.url.format(repo=repo),
-            "+refs/heads/*:refs/heads/*",
+            *refs,
             env=env,
         )
 
@@ -58,9 +79,7 @@ class Checkouts:
         """What moved a branch from `old` to `new`, oldest first and a merge as one step. None if `old` is no longer
         part of it, so its history was rewritten."""
         mirror = self._mirror(repo)
-        try:
-            self._git(mirror, "cat-file", "-e", f"{old}^{{commit}}")
-        except RuntimeError:
+        if not self._has(repo, old):
             return None  # just fetched, so the branch doesn't contain it any more
         if self._git(mirror, "rev-list", "--max-count=1", old, f"^{new}").strip():
             return None
@@ -79,6 +98,27 @@ class Checkouts:
         start = self._git(mirror, "merge-base", head, reviewed_base).strip()
         return self._names(mirror, start, head) & self._names(mirror, reviewed_base, base)
 
+    # What a reviewer without a shell reads. It comes from git's own storage, so nothing of the pull request is ever
+    # written out as a file, and no link, filter or attribute in it can do anything.
+
+    def files(self, repo: str, sha: str, folder: str = "") -> str:
+        where = [folder.strip("/") + "/"] if folder.strip("/.") else []
+        return self._git(self._mirror(repo), *PLAIN, "ls-tree", "-r", "--name-only", sha, "--", *where)
+
+    def text(self, repo: str, sha: str, path: str) -> str:
+        return self._git(self._mirror(repo), "cat-file", "blob", f"{sha}:{path}")
+
+    def diff(self, repo: str, base: str, sha: str, path: str = "") -> str:
+        where = [path] if path else []
+        options = ["--no-ext-diff", "--no-textconv", "--no-color"]
+        return self._git(self._mirror(repo), *PLAIN, "diff", *options, f"{base}...{sha}", "--", *where)
+
+    def search(self, repo: str, sha: str, words: str, folder: str = "") -> str:
+        where = [folder] if folder else []
+        return self._git(
+            self._mirror(repo), *PLAIN, "grep", "-nIF", "-e", words, sha, "--", *where, fine=(0, 1)
+        ).replace(f"{sha}:", "")
+
     def remove(self, repo: str, review: int) -> None:
         tree = self.root / "trees" / str(review)
         if tree.exists():
@@ -92,7 +132,7 @@ class Checkouts:
     def _mirror(self, repo: str) -> pathlib.Path:
         return self.root / "mirrors" / (repo.replace("/", "__") + ".git")
 
-    def _git(self, folder: pathlib.Path, *args: str, env: dict | None = None) -> str:
+    def _git(self, folder: pathlib.Path, *args: str, env: dict | None = None, fine=(0,)) -> str:
         command = ["git", "-c", "core.hooksPath=/dev/null", "-C", str(folder), *args]
         done = subprocess.run(
             command,
@@ -103,6 +143,6 @@ class Checkouts:
             env=env,
             timeout=300,
         )
-        if done.returncode:
+        if done.returncode not in fine:
             raise RuntimeError(f"git {args[0]} failed: {done.stderr.strip()[:300]}")
         return done.stdout

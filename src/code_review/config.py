@@ -22,6 +22,9 @@ class Config:
     app_id: str
     projects: list[Project]
     trusted: set[str] = field(default_factory=set)
+    external: bool = False  # review other people's pull requests, instead of only announcing them
+    external_model: str = "openrouter/z-ai/glm-5.3"
+    external_per_day: int = 20  # rounds in all, since anyone can cause one
     data: pathlib.Path = DATA
     port: int = 7810  # for the reviewers
     web_port: int = 7811

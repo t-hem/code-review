@@ -1,5 +1,9 @@
-"""The MCP tools a reviewer gets. Its bearer token decides which review it may touch."""
+"""The MCP tools a reviewer gets. Its bearer token decides which review it may touch.
 
+A reviewer of someone else's code has no other tools, so what it can do and read is exactly what is here."""
+
+import asyncio
+import subprocess
 from typing import Literal
 
 from mcp.server.fastmcp import Context, FastMCP
@@ -9,7 +13,12 @@ from starlette.applications import Starlette
 from starlette.responses import Response
 from starlette.routing import Route
 
+from .checkouts import Checkouts
 from .store import Refused, Store
+
+REPORT = ["get_review_context", "submit_review"]
+READ = ["list_files", "read_file", "read_diff", "search_code"]
+PAGE = 60_000  # characters
 
 
 class Finding(BaseModel):
@@ -27,7 +36,19 @@ class Prior(BaseModel):
     note: str
 
 
-def build(store: Store, port: int) -> FastMCP:
+def page(text: str, start: int) -> str:
+    """Lines from `start`, as many as fit, and where to go on."""
+    lines, out, size = text.splitlines(), [], 0
+    for number, line in enumerate(lines[max(start, 1) - 1 :], max(start, 1)):
+        line = line if len(line) <= 2000 else line[:2000] + " [line cut]"
+        size += len(line) + 1
+        if size > PAGE:
+            return "\n".join([*out, f"[more: call again with start={number}]"])
+        out.append(line)
+    return "\n".join(out) or "[nothing]"
+
+
+def build(store: Store, port: int, trees: Checkouts | None = None) -> FastMCP:
     server = FastMCP("code-review", host="127.0.0.1", port=port, stateless_http=True, json_response=True)
 
     def review_of(ctx: Context) -> int:
@@ -73,11 +94,43 @@ def build(store: Store, port: int) -> FastMCP:
         except Refused as error:
             raise ToolError(str(error)) from None
 
+    async def read(ctx: Context, start: int, get) -> str:
+        """`get` receives the repository, the commit under review and the commit it is compared with."""
+        review = review_of(ctx)
+        current = store.current_round(review)
+        if current is None or trees is None:
+            raise ToolError("No commit is waiting for review")
+        repo = store.db.execute("SELECT repo FROM reviews WHERE id=?", (review,)).fetchone()["repo"]
+        try:
+            return page(await asyncio.to_thread(get, repo, current["sha"], current["base"]), start)
+        except (RuntimeError, ValueError, subprocess.TimeoutExpired):
+            raise ToolError("Not found at this commit") from None
+
+    @server.tool()
+    async def list_files(ctx: Context, folder: str = "", start: int = 1) -> str:
+        """The files at the commit under review, in one folder or all of them."""
+        return await read(ctx, start, lambda repo, sha, base: trees.files(repo, sha, folder))
+
+    @server.tool()
+    async def read_file(ctx: Context, path: str, start: int = 1) -> str:
+        """A file at the commit under review, from line `start`."""
+        return await read(ctx, start, lambda repo, sha, base: trees.text(repo, sha, path))
+
+    @server.tool()
+    async def read_diff(ctx: Context, path: str = "", start: int = 1) -> str:
+        """What the pull request changes, in one file or folder or all of it. `start` is a line of the diff."""
+        return await read(ctx, start, lambda repo, sha, base: trees.diff(repo, base, sha, path))
+
+    @server.tool()
+    async def search_code(ctx: Context, words: str, folder: str = "", start: int = 1) -> str:
+        """Lines containing exactly these words at the commit under review."""
+        return await read(ctx, start, lambda repo, sha, base: trees.search(repo, sha, words, folder))
+
     return server
 
 
-def build_app(store: Store, port: int) -> Starlette:
-    app = build(store, port).streamable_http_app()
+def build_app(store: Store, port: int, trees: Checkouts | None = None) -> Starlette:
+    app = build(store, port, trees).streamable_http_app()
 
     async def refuse(request) -> Response:
         """A client may listen for messages from the server, and MCP lets a server without any refuse. We send none,

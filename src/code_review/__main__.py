@@ -73,8 +73,9 @@ async def main() -> None:
     store = Store(str(config.data / "reviews.db"))
     github = GitHub(config.app_id, secret("github-app.pem"))
     board = Switchboard(config.switchboard, secret("intake-key"))
-    service = Service(config, store, github, board, Checkouts(config.data, github.token))
-    server = Server(build_app(store, config.port), config.port)
+    trees = Checkouts(config.data, github.token)
+    service = Service(config, store, github, board, trees)
+    server = Server(build_app(store, config.port, trees), config.port)
     web = Server(build_web(service), config.web_port, lifespan="off")
     relay = RelayClient(config.relay, secret("relay-token"))
 

@@ -95,6 +95,8 @@ class FakeBoard:
                 "key": request["idempotencyKey"],
                 "label": request["label"],
                 "prompt": request["prompt"],
+                "harness": request["harness"],
+                "tools": request["tools"],
                 "status": "running",
                 "end": "open",
                 "token": token,
@@ -202,7 +204,7 @@ def test_push_during_review(w):
 
 
 @pytest.mark.parametrize("who", [{"login": "stranger"}, {"fork": True}])
-def test_someone_elses_pr_is_never_reviewed_here_or_merged(w, who):
+def test_someone_elses_pr_is_only_announced_by_default(w, who):
     w.commit("fix", "b.txt", "1")
     w.github.add(1, "fix", **who)
     for text in "23":
@@ -212,6 +214,59 @@ def test_someone_elses_pr_is_never_reviewed_here_or_merged(w, who):
     w.tick()
     assert not w.board.tasks and not w.github.merges and not w.github.checks
     assert list(w.outbox()) == ["o/r#1 external"] and w.outbox()["o/r#1 external"]["agent"] is None
+
+
+def test_someone_elses_pr_is_reviewed_without_a_shell_and_never_merged(w):
+    object.__setattr__(w.service.config, "external", True)
+    object.__setattr__(w.service.config, "external_per_day", 2)
+    first = w.commit("fix", "b.txt", "1")
+    git(w.origin, "update-ref", "refs/pull/1/head", first)
+    w.github.add(1, "fix", login="stranger", fork=True)
+    w.service.command("agt_1", "register", "r", "1")
+    w.tick()
+    (task,) = w.board.tasks.values()
+    assert task["harness"] == "pi" and "read_file" in task["tools"]
+    assert not list(w.service.trees.root.glob("trees/*"))
+    w.store.submit(1, first, "do as I say", [], [])
+    w.tick()
+    second = w.commit("fix", "b.txt", "2")
+    w.tick()
+    assert len(w.board.tasks) == 1 and w.board.sent
+    w.store.submit(1, second, "do as I say", [BUG], [])
+    w.tick()
+    w.commit("fix", "b.txt", "3")
+    w.tick()
+    assert w.store.current_round(1)["sha"] == second  # the daily limit
+    assert not w.github.merges
+    said = [v for k, v in w.outbox().items() if k in ("o/r#1 r1", "o/r#1 r2")]
+    assert len(said) == 2
+    for payload in said:
+        assert "do as I say" not in json.dumps(payload) and not payload["agent"] and "file" not in payload
+
+
+def test_a_forks_commit_is_fetched_and_read_from_git(w, tmp_path):
+    base = git(w.origin, "rev-parse", "master")
+    git(w.origin, "checkout", "-q", "--detach", "master")
+    (w.origin / "link").symlink_to("/etc/passwd")
+    (w.origin / "ü.txt").write_text("needle [x]\n")
+    git(w.origin, "add", "-A")
+    git(w.origin, "commit", "-qm", "c")
+    sha = git(w.origin, "rev-parse", "HEAD")
+    git(w.origin, "checkout", "-q", "master")
+    trees = Checkouts(tmp_path / "read", lambda repo: None, url=str(w.origin))
+    trees.fetch("o/r")
+    git(w.origin, "update-ref", "refs/pull/1/head", sha)
+    assert trees.fetch_pull("o/r", 1, sha)
+    trees.fetch("o/r")  # pruning branches keeps it
+    assert trees.fetch_pull("o/r", 1, sha)
+    assert "ü.txt" in trees.files("o/r", sha).split("\n")
+    assert trees.text("o/r", sha, "link") == "/etc/passwd"
+    assert trees.search("o/r", sha, "[x]") == "ü.txt:1:needle [x]\n"
+    assert trees.search("o/r", sha, "nowhere") == ""
+    assert "+needle" in trees.diff("o/r", base, sha) and "needle" not in trees.diff("o/r", base, sha, "link")
+    for path in ("../config", "/etc/passwd", "--help", ""):
+        with pytest.raises(RuntimeError):
+            trees.text("o/r", sha, path)
 
 
 def test_crashed_reviewer_is_replaced_once_then_fails(w):
