@@ -1,0 +1,74 @@
+import dataclasses
+
+import pytest
+from starlette.testclient import TestClient
+from test_service import BUG, w  # noqa: F401 - a fixture
+
+from code_review.web import build
+
+HERE = {"origin": "http://testserver"}
+
+
+@pytest.fixture
+def web(w):  # noqa: F811
+    with TestClient(build(w.service), follow_redirects=False) as client:
+        client.w = w
+        yield client
+
+
+def test_pages(web):
+    w = web.w  # noqa: F811
+    assert "No reviews yet" in web.get("/").text
+    sha = w.commit("fix", "b.txt", "1")
+    w.github.add(1, "fix")
+    w.tick()
+    w.store.submit(
+        1, sha, "<script>x</script>", [{**BUG, "title": "<img src=x>", "evidence": "<b>e</b>"}], []
+    )
+    w.tick()
+    assert "Changes requested" in web.get("/").text
+    detail = web.get("/reviews/1")
+    assert "CR-001" in detail.text and "&lt;img src=x&gt;" in detail.text
+    assert not any(bad in detail.text for bad in ("<script>", "<img", "<b>e"))
+    assert "default-src 'none'" in detail.headers["content-security-policy"]
+    assert web.get("/reviews/9").status_code == 404
+
+
+def test_retry_only_a_failed_round(web):
+    w = web.w  # noqa: F811
+    sha = w.commit("fix", "b.txt", "1")
+    w.github.add(1, "fix")
+    w.tick()
+    web.post("/reviews/1/retry", headers=HERE)
+    assert w.store.current_round(1)["number"] == 1
+    w.store.db.execute("UPDATE rounds SET state='failed'")
+    assert "Try again" in web.get("/reviews/1").text
+    for headers in ({}, {"origin": "https://elsewhere.example"}, {"origin": "null"}):
+        assert web.post("/reviews/1/retry", headers=headers).status_code == 403
+    assert web.post("/reviews/1/retry", headers=HERE).status_code == 303
+    assert w.store.current_round(1)["number"] == 2
+    w.tick()
+    w.store.submit(1, sha, "ok", [], [])
+    w.tick()
+    assert len(w.github.merges) == 1
+
+
+def test_accept_an_incident(web):
+    w = web.w  # noqa: F811
+    w.tick()
+    w.commit("master", "a.txt", "direct")
+    w.tick()
+    assert "skipped review" in web.get("/").text
+    assert web.post("/incidents/1/accept").status_code == 403
+    assert web.post("/incidents/1/accept", headers=HERE).status_code == 303
+    assert "skipped review" not in web.get("/").text
+
+
+def test_project_rules_reach_the_reviewer(web):
+    w = web.w  # noqa: F811
+    project = w.service.config.projects[0]
+    w.service.config.projects[0] = dataclasses.replace(project, rules="Never touch {data}/.")
+    w.commit("fix", "b.txt", "1")
+    w.github.add(1, "fix")
+    w.tick()
+    assert "Never touch {data}/." in w.board.tasks["t0"]["prompt"]

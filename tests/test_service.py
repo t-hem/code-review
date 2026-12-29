@@ -92,6 +92,7 @@ class FakeBoard:
             token = request["mcpServers"][0]["headers"]["Authorization"]
             self.tasks[found] = {
                 "key": request["idempotencyKey"],
+                "prompt": request["prompt"],
                 "status": "running",
                 "end": "open",
                 "token": token,

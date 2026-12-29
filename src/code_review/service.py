@@ -181,6 +181,11 @@ class Service:
                 cwd=str(self.trees.desk(review["id"])),
                 label=f"Review {project.repo.split('/')[1]} #{review['pr']}",
                 prompt=RULES.format(tree=tree, base=round_["base"])
+                + (
+                    f"\n\nRules for this project, which come first:\n{project.rules.strip()}"
+                    if project.rules
+                    else ""
+                )
                 + f"\n\nStart now with round {round_['number']}.",
                 mcpServers=[
                     {
@@ -236,6 +241,14 @@ class Service:
             "SELECT * FROM sessions WHERE state='active' AND used<?", time.time() - IDLE_LIMIT
         ):
             self._stop(session)
+
+    def retry(self, review: int) -> bool:
+        """Review the same commit again after no reviewer could finish it."""
+        current = self.store.current_round(review)
+        if not current or current["state"] != "failed":
+            return False
+        self.store.start_round(review, current["sha"], current["base"], again=True)
+        return True
 
     # -- reporting and merging ----------------------------------------------------------------
 
