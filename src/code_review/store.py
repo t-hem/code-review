@@ -1,0 +1,161 @@
+"""Reviews, their rounds and findings."""
+
+import json
+import sqlite3
+import time
+
+from .origin import OURS
+
+SEVERITIES = ("critical", "high", "medium", "low")
+BLOCKING = ("critical", "high")
+DISPOSITIONS = ("resolved", "still_open", "withdrawn")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS reviews(
+  id INTEGER PRIMARY KEY, repo TEXT NOT NULL, pr INTEGER, origin TEXT NOT NULL CHECK(origin IN ('ours','external')),
+  created REAL NOT NULL, UNIQUE(repo, pr));
+CREATE TRIGGER IF NOT EXISTS origin_is_fixed BEFORE UPDATE OF origin ON reviews
+  WHEN NEW.origin <> OLD.origin BEGIN SELECT RAISE(ABORT, 'the origin of a review cannot change'); END;
+CREATE TABLE IF NOT EXISTS rounds(
+  id INTEGER PRIMARY KEY, review INTEGER NOT NULL REFERENCES reviews(id), number INTEGER NOT NULL, sha TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'reviewing', summary TEXT, submission TEXT, created REAL NOT NULL,
+  UNIQUE(review, sha), UNIQUE(review, number));
+CREATE TABLE IF NOT EXISTS findings(
+  id INTEGER PRIMARY KEY, review INTEGER NOT NULL REFERENCES reviews(id), number INTEGER NOT NULL,
+  first_round INTEGER NOT NULL REFERENCES rounds(id), severity TEXT NOT NULL, title TEXT NOT NULL,
+  location TEXT NOT NULL, evidence TEXT NOT NULL, impact TEXT NOT NULL, fix TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'open', UNIQUE(review, number));
+CREATE TABLE IF NOT EXISTS finding_events(
+  finding INTEGER NOT NULL REFERENCES findings(id), round INTEGER NOT NULL REFERENCES rounds(id),
+  disposition TEXT NOT NULL, note TEXT NOT NULL, UNIQUE(finding, round));
+"""
+
+
+class Refused(Exception):
+    """The request can't be accepted. The text says why, for the reviewer."""
+
+
+class Store:
+    def __init__(self, path: str):
+        self.db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA foreign_keys=ON")
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.executescript(SCHEMA)
+
+    def create_review(self, repo: str, pr: int | None, origin: str) -> int:
+        return self.db.execute(
+            "INSERT INTO reviews(repo,pr,origin,created) VALUES(?,?,?,?)", (repo, pr, origin, time.time())
+        ).lastrowid
+
+    def start_round(self, review: int, sha: str) -> int:
+        """Begin reviewing a commit and return the round's number. The same commit again changes nothing."""
+        with self._transaction():
+            found = self.db.execute("SELECT number FROM rounds WHERE review=? AND sha=?", (review, sha)).fetchone()
+            if found:
+                return found["number"]
+            self.db.execute("UPDATE rounds SET state='superseded' WHERE review=? AND state='reviewing'", (review,))
+            number = self._next("rounds", review)
+            self.db.execute(
+                "INSERT INTO rounds(review,number,sha,created) VALUES(?,?,?,?)", (review, number, sha, time.time())
+            )
+            return number
+
+    def open_findings(self, review: int) -> list[dict]:
+        rows = self.db.execute("SELECT * FROM findings WHERE review=? AND state='open' ORDER BY number", (review,))
+        return [{"id": label(r["number"]), **{k: r[k] for k in FIELDS}} for r in rows]
+
+    def current_round(self, review: int) -> sqlite3.Row | None:
+        return self.db.execute(
+            "SELECT * FROM rounds WHERE review=? ORDER BY number DESC LIMIT 1", (review,)
+        ).fetchone()
+
+    def submit(self, review: int, sha: str, summary: str, findings: list[dict], prior: list[dict]) -> dict:
+        """Save one round's result. Repeating the same submission returns the same answer."""
+        submission = json.dumps([summary, findings, prior], sort_keys=True)
+        with self._transaction():
+            row = self.db.execute("SELECT * FROM rounds WHERE review=? AND sha=?", (review, sha)).fetchone()
+            if row is None:
+                raise Refused(f"{sha} is not a commit under review. Call get_review_context for the current one.")
+            if row["submission"] is not None:
+                if row["submission"] != submission:
+                    raise Refused("A different result is already saved for this commit.")
+                return self._answer(review, row["id"])
+            if row["state"] != "reviewing":
+                raise Refused("This commit was replaced by a newer one. Call get_review_context.")
+            self._check(review, findings, prior)
+            for item in prior:
+                finding = self.db.execute(
+                    "SELECT id FROM findings WHERE review=? AND number=?", (review, int(item["id"][3:]))
+                ).fetchone()["id"]
+                self.db.execute(
+                    "INSERT INTO finding_events VALUES(?,?,?,?)",
+                    (finding, row["id"], item["disposition"], item["note"]),
+                )
+                if item["disposition"] != "still_open":
+                    self.db.execute("UPDATE findings SET state=? WHERE id=?", (item["disposition"], finding))
+            for item in findings:
+                self.db.execute(
+                    f"INSERT INTO findings(review,number,first_round,{','.join(FIELDS)}) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (review, self._next("findings", review), row["id"], *(item[k] for k in FIELDS)),
+                )
+            blocking = self.db.execute(
+                f"SELECT count(*) FROM findings WHERE review=? AND state='open' AND severity IN {BLOCKING}", (review,)
+            ).fetchone()[0]
+            state = "changes_requested" if blocking else "clear"
+            self.db.execute(
+                "UPDATE rounds SET state=?,summary=?,submission=? WHERE id=?", (state, summary, submission, row["id"])
+            )
+            return self._answer(review, row["id"])
+
+    def may_merge(self, review: int, head: str) -> bool:
+        """Only our own PR, and only if its current head is the newest commit reviewed and came out clear."""
+        row = self.db.execute("SELECT origin, pr FROM reviews WHERE id=?", (review,)).fetchone()
+        current = self.current_round(review)
+        return bool(
+            row
+            and row["origin"] == OURS
+            and row["pr"] is not None
+            and current
+            and current["sha"] == head
+            and current["state"] == "clear"
+        )
+
+    def _check(self, review: int, findings: list[dict], prior: list[dict]) -> None:
+        if any(f["severity"] not in SEVERITIES for f in findings):
+            raise Refused("severity must be one of: " + ", ".join(SEVERITIES))
+        if any(p["disposition"] not in DISPOSITIONS for p in prior):
+            raise Refused("disposition must be one of: " + ", ".join(DISPOSITIONS))
+        wanted = [f["id"] for f in self.open_findings(review)]
+        given = [p["id"] for p in prior]
+        if sorted(wanted) != sorted(given):
+            raise Refused("Give each earlier open finding exactly one disposition: " + (", ".join(wanted) or "none open"))
+
+    def _answer(self, review: int, round_id: int) -> dict:
+        row = self.db.execute("SELECT number,sha,state FROM rounds WHERE id=?", (round_id,)).fetchone()
+        new = self.db.execute("SELECT number FROM findings WHERE first_round=? ORDER BY number", (round_id,))
+        return {"round": row["number"], "sha": row["sha"], "verdict": row["state"], "new": [label(r[0]) for r in new]}
+
+    def _next(self, table: str, review: int) -> int:
+        return self.db.execute(f"SELECT coalesce(max(number),0)+1 FROM {table} WHERE review=?", (review,)).fetchone()[0]
+
+    def _transaction(self):
+        return _Transaction(self.db)
+
+
+FIELDS = ("severity", "title", "location", "evidence", "impact", "fix")
+
+
+def label(number: int) -> str:
+    return f"CR-{number:03d}"
+
+
+class _Transaction:
+    def __init__(self, db: sqlite3.Connection):
+        self.db = db
+
+    def __enter__(self):
+        self.db.execute("BEGIN IMMEDIATE")
+
+    def __exit__(self, kind, *_):
+        self.db.execute("ROLLBACK" if kind else "COMMIT")

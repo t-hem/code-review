@@ -1,0 +1,109 @@
+import sqlite3
+
+import httpx
+import pytest
+
+from code_review.origin import EXTERNAL, OURS, origin
+from code_review.store import Refused, Store
+from code_review.switchboard import Busy, Switchboard, Unknown
+
+HIGH = {"severity": "high", "title": "t", "location": "a.py:1", "evidence": "e", "impact": "i", "fix": "f"}
+LOW = {**HIGH, "severity": "low"}
+
+
+@pytest.fixture
+def store(tmp_path):
+    return Store(str(tmp_path / "t.db"))
+
+
+def pr(login="t-hem", head=1, base=1):
+    return {"user": {"login": login}, "head": {"repo": {"id": head}}, "base": {"repo": {"id": base}}}
+
+
+def test_origin():
+    trusted = {"T-Hem"}
+    assert origin(pr(), trusted) == OURS
+    assert origin(pr("code-review[bot]"), trusted, opened_by_service=True) == OURS
+    assert origin(pr("stranger"), trusted) == EXTERNAL
+    assert origin(pr(head=2), trusted) == EXTERNAL
+    assert origin(pr(head=2), trusted, opened_by_service=True) == EXTERNAL
+    assert origin({**pr(), "head": {"repo": None}}, trusted) == EXTERNAL
+    assert origin(pr(head=None, base=None), trusted) == EXTERNAL
+    assert origin({}, trusted) == EXTERNAL
+
+
+def test_external_never_merges(store):
+    review = store.create_review("r", 1, EXTERNAL)
+    for sha in ("a", "b"):
+        store.start_round(review, sha)
+        assert store.submit(review, sha, "fine", [], [])["verdict"] == "clear"
+        assert not store.may_merge(review, sha)
+    with pytest.raises(sqlite3.IntegrityError):
+        store.db.execute("UPDATE reviews SET origin='ours'")
+
+
+def test_fix_keeps_the_finding_id(store):
+    review = store.create_review("r", 1, OURS)
+    store.start_round(review, "a")
+    first = store.submit(review, "a", "s", [HIGH, LOW], [])
+    assert first["verdict"] == "changes_requested" and first["new"] == ["CR-001", "CR-002"]
+    assert not store.may_merge(review, "a")
+    assert store.start_round(review, "b") == 2
+    with pytest.raises(Refused, match="CR-001, CR-002"):
+        store.submit(review, "b", "s", [], [])
+    prior = [
+        {"id": "CR-001", "disposition": "resolved", "note": "n"},
+        {"id": "CR-002", "disposition": "still_open", "note": "n"},
+    ]
+    assert store.submit(review, "b", "s", [], prior)["verdict"] == "clear"
+    assert [f["id"] for f in store.open_findings(review)] == ["CR-002"]
+    assert store.may_merge(review, "b") and not store.may_merge(review, "a") and not store.may_merge(review, "c")
+
+
+def test_push_during_review(store):
+    review = store.create_review("r", 1, OURS)
+    store.start_round(review, "a")
+    store.start_round(review, "b")
+    with pytest.raises(Refused, match="replaced"):
+        store.submit(review, "a", "s", [], [])
+    assert not store.may_merge(review, "a") and not store.may_merge(review, "b")
+
+
+def test_new_push_after_clear_needs_review(store):
+    review = store.create_review("r", 1, OURS)
+    store.start_round(review, "a")
+    store.submit(review, "a", "s", [], [])
+    store.start_round(review, "b")
+    assert not store.may_merge(review, "a") and not store.may_merge(review, "b")
+
+
+def test_repeats(store):
+    review = store.create_review("r", 1, OURS)
+    assert store.start_round(review, "a") == store.start_round(review, "a") == 1
+    assert store.submit(review, "a", "s", [HIGH], []) == store.submit(review, "a", "s", [HIGH], [])
+    with pytest.raises(Refused, match="different"):
+        store.submit(review, "a", "s", [], [])
+
+
+def test_manual_review_never_merges(store):
+    review = store.create_review("r", None, OURS)
+    store.start_round(review, "a")
+    store.submit(review, "a", "s", [], [])
+    assert not store.may_merge(review, "a")
+
+
+def client(status, body, headers=None):
+    handler = httpx.MockTransport(lambda request: httpx.Response(status, json=body, headers=headers))
+    return Switchboard("http://x", "k", transport=handler)
+
+
+def test_switchboard_launch():
+    assert client(201, {"id": "t", "sessionId": "s"}).launch(harness="vibe")["id"] == "t"
+    duplicate = client(409, {"detail": {"taskId": "t", "sessionId": None}}).launch()
+    assert duplicate == {"id": "t", "sessionId": None, "duplicate": True}
+    with pytest.raises(Busy) as busy:
+        client(429, {}, {"Retry-After": "7"}).launch()
+    assert busy.value.retry_after == 7
+    with pytest.raises(Unknown) as unknown:
+        client(502, {"id": "t"}).launch()
+    assert unknown.value.task == "t"

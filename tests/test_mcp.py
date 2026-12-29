@@ -1,0 +1,42 @@
+import json
+
+from starlette.testclient import TestClient
+
+from code_review.origin import OURS
+from code_review.reviewer_mcp import build, digest
+from code_review.store import Store
+
+
+def test_token_decides_the_review(tmp_path):
+    store = Store(str(tmp_path / "t.db"))
+    first, second = store.create_review("r", 1, OURS), store.create_review("r", 2, OURS)
+    store.start_round(first, "a")
+    store.start_round(second, "b")
+    app = build(store, {digest("one"): first, digest("two"): second}, 7810).streamable_http_app()
+
+    with TestClient(app, base_url="http://127.0.0.1:7810") as http:
+
+        def call(token, name, **arguments):
+            headers = {"Accept": "application/json, text/event-stream"}
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
+            body = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments},
+            }
+            result = http.post("/mcp", json=body, headers=headers).json()["result"]
+            text = result["content"][0]["text"]
+            return result.get("isError", False), text
+
+        error, text = call("one", "get_review_context")
+        assert not error and json.loads(text)["sha"] == "a"
+        assert json.loads(call("two", "get_review_context")[1])["sha"] == "b"
+        for bad in (None, "", "three"):
+            assert call(bad, "get_review_context")[0]
+        error, text = call("one", "submit_review", sha="b", summary="s", findings=[], prior=[])
+        assert error and "not a commit under review" in text
+        error, text = call("one", "submit_review", sha="a", summary="s", findings=[], prior=[])
+        assert not error and json.loads(text)["verdict"] == "clear"
+    assert store.may_merge(first, "a") and not store.may_merge(second, "b")
