@@ -24,6 +24,8 @@ REMIND_AFTER = (
 )  # a restart of Switchboard can lose a call, and a reviewer may have ended its turn on that
 ROUND_LIMIT = 45 * 60  # seconds a reviewer gets for one round
 IDLE_LIMIT = 24 * 3600
+TELL_OWNER_AT = 3  # unsuccessful rounds
+PAUSE_AT = 6
 MAX_SESSIONS = 10
 
 RULES = """You are the independent reviewer of a pull request. Use the code-review MCP tools: get_review_context gives
@@ -89,6 +91,9 @@ class Service:
             )
             return
         if pull.get("draft"):
+            return
+        current = self.store.current_round(review["id"])
+        if current and current["sha"] != head and self.paused(review["id"]):
             return
         self.store.start_round(review["id"], head, self.trees.tip(repo, project.base))
         round_ = self.store.current_round(review["id"])
@@ -295,9 +300,31 @@ class Service:
             said = post("", repo, pr, number, sha, round_["state"], round_["summary"], review["origin"])
             name = f"{repo.split('/')[1]}-pr-{pr}-round-{number}.md"
             self._post(project, review, f"r{number}", said, file=text, name=name)
+            if round_["state"] == "changes_requested":
+                self._escalate(project, review, number)
         check = {"repo": repo, "check": round_["check_id"], "passed": passed, "title": title, "summary": text}
         self.outbox.add(f"check {repo}#{pr} r{number}", "check", check)
         self._run("UPDATE rounds SET reported=1 WHERE id=?", round_["id"])
+
+    def _escalate(self, project: Project, review, number: int) -> None:
+        tries, pr = self.store.unsuccessful(review["id"]), f"{project.repo} #{review['pr']}"
+        if tries == TELL_OWNER_AT:
+            text = (
+                f"{pr} has had {tries} rounds without passing. Please look at the open findings with the author: fix them, "
+                "make the PR smaller, or show why a finding is wrong. "
+                f"After {PAUSE_AT} such rounds it waits for Thomas."
+            )
+            self._post(project, review, f"stuck r{number}", text, to_author=False)
+        elif tries == PAUSE_AT:
+            text = (
+                f"@thomas {pr} has had {tries} rounds without passing, so new pushes to it aren't reviewed for now. "
+                "To allow more rounds, use the button on its web page or send me: "
+                f"continue {project.repo.split('/')[1]}#{review['pr']}"
+            )
+            self._post(project, review, f"paused r{number}", text)
+
+    def paused(self, review: int) -> bool:
+        return self.store.unsuccessful(review) >= PAUSE_AT
 
     def _merge(self, project: Project, review, round_) -> None:
         repo, pr, sha = project.repo, review["pr"], round_["sha"]
@@ -360,7 +387,7 @@ class Service:
     # -- commands from agents -----------------------------------------------------------------
 
     def command(self, agent: str, name: str, repo: str, rest: str) -> str:
-        """`open`, `register` or `accept`, already known to come from this agent. Returns the answer for it."""
+        """`open`, `register`, `continue` or `accept`, already known to come from this agent. Returns the answer for it."""
         if name == "accept":
             if agent != "thomas":
                 return "Only Thomas can accept a change that skipped review."
@@ -379,6 +406,16 @@ class Service:
         )
         if project is None:
             return f"I don't review {repo}. I review: " + ", ".join(p.repo for p in self.config.projects)
+        if name == "continue":
+            if agent != "thomas":
+                return "Only Thomas can allow more rounds."
+            found = self._one("SELECT id FROM reviews WHERE repo=? AND pr=?", project.repo, int(rest))
+            if not found or not self.paused(found["id"]):
+                return f"{project.repo} #{rest} isn't paused."
+            self.store.resume(found["id"])
+            return (
+                f"{project.repo} #{rest} is reviewed again from its next push, or now if it already has one."
+            )
         if name == "register":
             if self.github.pull(project.repo, int(rest))["state"] != "open":
                 return f"{project.repo} #{rest} isn't open."

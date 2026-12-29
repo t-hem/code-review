@@ -181,7 +181,7 @@ Each milestone uses unit tests with fake GitHub, Switchboard and Relay servers, 
 | Topic | Default |
 | --- | --- |
 | Blocking severities | Critical and high block. Medium and low are reported and don't stop the automatic merge. |
-| Escalation | To the project owner after 3 unsuccessful rounds or a disputed finding, then to Thomas |
+| Escalation | To the project owner after 3 unsuccessful rounds. After 6, new pushes wait until Thomas allows more. |
 | Exceptions | Only Thomas, in the web UI, with a reason that is kept |
 | Idle reviewer | Closed after 24 hours. A later push starts a new one with the finding history. |
 | Weekly review | Sunday night, with branches inactive for 14 days |

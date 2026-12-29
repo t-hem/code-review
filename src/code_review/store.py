@@ -58,6 +58,9 @@ class Store:
         # Added after the first release. It holds the `asked` time that the reminder was about.
         if "reminded" not in {c["name"] for c in self.db.execute("PRAGMA table_info(rounds)")}:
             self.db.execute("ALTER TABLE rounds ADD COLUMN reminded REAL")
+        # The round after which unsuccessful ones count towards the limit again.
+        if "resumed" not in {c["name"] for c in self.db.execute("PRAGMA table_info(reviews)")}:
+            self.db.execute("ALTER TABLE reviews ADD COLUMN resumed INTEGER NOT NULL DEFAULT 0")
 
     @property
     def db(self) -> sqlite3.Connection:
@@ -103,6 +106,20 @@ class Store:
                 (review, self._next("rounds", review), current["sha"], current["base"], time.time()),
             )
             return True
+
+    def unsuccessful(self, review: int) -> int:
+        """How many rounds asked for changes, since the start or since Thomas let it continue."""
+        return self.db.execute(
+            "SELECT count(*) FROM rounds o JOIN reviews r ON r.id=o.review"
+            " WHERE r.id=? AND o.state='changes_requested' AND o.number>r.resumed",
+            (review,),
+        ).fetchone()[0]
+
+    def resume(self, review: int) -> None:
+        self.db.execute(
+            "UPDATE reviews SET resumed=(SELECT coalesce(max(number),0) FROM rounds WHERE review=reviews.id) WHERE id=?",
+            (review,),
+        )
 
     def open_findings(self, review: int) -> list[dict]:
         rows = self.db.execute(
