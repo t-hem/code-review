@@ -11,6 +11,8 @@ ExecStart=%h/.local/opt/code-review/.venv/bin/python -m code_review
 Restart=always
 RestartSec=15
 TimeoutStopSec=30
+# Only the service itself gets the signal, so that a git command it is running can finish.
+KillMode=mixed
 UMask=0077
 
 [Install]
