@@ -92,6 +92,7 @@ class FakeBoard:
             token = request["mcpServers"][0]["headers"]["Authorization"]
             self.tasks[found] = {
                 "key": request["idempotencyKey"],
+                "label": request["label"],
                 "status": "running",
                 "end": "open",
                 "token": token,
@@ -470,3 +471,10 @@ def test_merge_message_lists_open_findings(w):
     w.store.submit(1, sha, "ok", [{**BUG, "severity": "medium"}], [])
     w.tick()
     assert "CR-001 (medium)" in w.outbox()["o/r#1 merged"]["text"]
+
+
+def test_switchboard_shows_the_application_and_pr(w):
+    w.commit("fix", "b.txt", "1")
+    w.github.add(7, "fix")
+    w.tick()
+    assert w.board.tasks["t0"]["label"] == "App code-review #7"

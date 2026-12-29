@@ -179,7 +179,7 @@ class Service:
                 harness=project.harness,
                 model=project.model,
                 cwd=str(self.trees.desk(review["id"])),
-                label=f"Review {project.repo.split('/')[1]} #{review['pr']}",
+                label=f"{project.application} code-review #{review['pr']}",
                 prompt=RULES.format(tree=tree, base=round_["base"])
                 + f"\n\nStart now with round {round_['number']}.",
                 mcpServers=[
