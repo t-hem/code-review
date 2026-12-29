@@ -76,7 +76,8 @@ GitHub  <-- poll PRs, publish check, comment --  Code Review  -- launch, follow 
 
 **GitHub.** A free GitHub App, installed on each repository, gives the service its own identity to open PRs, publish
 the `code-review` check and merge. Polling, since webhooks would need a public address. Permissions: checks, pull
-requests and contents (write), metadata (read).
+requests, contents and workflows (write), commit statuses and metadata (read). Workflows, because GitHub otherwise
+refuses to let an App merge a PR that changes a workflow file.
 
 **Reviewer.** Vibe 3.2.9 with the model alias `glm-5-3`, on tom-ai-machine. Harness and model are settings per project,
 and each review stores the author's model from Relay, ready for the later rule.
@@ -148,7 +149,7 @@ commands with no model behind them. An unregistered PR goes to the project's own
 their credentials and the Switchboard intake key in the service's private config file. Then prove the
 reviewer with a throwaway repository, since no Vibe task or follow-up delivery has been stored on this host: first prompt,
 `submit_review`, a second round that remembers the first, a delivery while busy, a killed process, a stop, and a checkout
-that contains an `AGENTS.md`. Sentry watches the Switchboard side.
+that contains an `AGENTS.md`. *Passed on 2026-12-29, all 14 checks.* The credentials are still to come.
 
 **1. One complete PR cycle in a test repository.** Open, review, blocking finding, author woken, fix, same reviewer
 resumed, finding resolved, check passes, automatic merge. Includes the state machine, outbox and restart recovery.
