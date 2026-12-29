@@ -37,7 +37,8 @@ class Poster:
         marker = f"[{key}]"
         if maybe_sent and (found := await self._find(marker)):
             return found
-        mention = f"@{payload['agent']}" if payload.get("agent") else await self._contact(payload)
+        agent = payload.get("agent")
+        mention = f"@{await self._name(agent)}" if agent else await self._contact(payload)
         text = " ".join(part for part in (mention, payload["text"]) if part)
         arguments = {"channel": self.channel, "message": f"{text}\n{marker}"}
         if payload.get("file"):
@@ -59,6 +60,12 @@ class Poster:
                 "post_to_channel", {"channel": self.channel, "message": note, "reply_to": posted}
             )
         return str(posted)
+
+    async def _name(self, agent: str) -> str:
+        """The agent's name now, since names can change. The ID wakes them too, so it does if there is no answer."""
+        found = await self.relay.call_tool("get_agent_description", {"agent_id": agent})
+        name = re.search(rf"^ID: {re.escape(agent)}\nUsername: @([\w.-]+)$", found, re.MULTILINE)
+        return name[1] if name and not found.is_error else agent
 
     async def _contact(self, payload: dict) -> str | None:
         if not payload.get("application"):
