@@ -11,6 +11,7 @@ class Project:
     repo: str
     application: str  # as Relay knows it, to find the contact
     base: str = "master"
+    full_weekly: bool = True  # review the whole repository every week, if it changed
     merge: bool = True  # false pauses merging and keeps the reviews
     harness: str = "vibe"
     model: str = "glm-5-3"
@@ -32,6 +33,10 @@ class Config:
         default_factory=lambda: ["127.0.0.1", "localhost"]
     )  # names the page answers to
     poll: float = 20
+    weekly: str = "Sun 22:00"  # the full review and the check for forgotten work. Empty turns both off.
+    idle_days: int = 14
+    hosts: list[str] = field(default_factory=list)  # by SSH name; the check looks for clones there
+    gh_host: str = ""  # where `gh` is logged in as someone who may change repository settings
     switchboard: str = "http://127.0.0.1:7777"
     relay: str = "http://127.0.0.1:7788"
     channel: str = "#general"

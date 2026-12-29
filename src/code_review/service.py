@@ -1,5 +1,6 @@
 """One pass over every project: notice pull requests, get each new commit reviewed, report, and merge."""
 
+import contextlib
 import json
 import logging
 import secrets
@@ -7,6 +8,7 @@ import time
 
 import httpx
 
+from . import hygiene
 from .checkouts import Checkouts
 from .config import Config, Project
 from .github import GitHub, NotMergeable
@@ -87,6 +89,7 @@ class Service:
     def __init__(self, config: Config, store: Store, github: GitHub, board: Switchboard, trees: Checkouts):
         self.config, self.store, self.github, self.board, self.trees = config, store, github, board, trees
         self.outbox = Outbox(store)
+        self.checkup_wanted, self._weekly_again = False, 0.0
 
     def tick(self) -> None:
         for project in self.config.projects:
@@ -524,10 +527,132 @@ class Service:
         self._run("UPDATE reviews SET state=? WHERE id=?", state, review["id"])
         self.trees.remove(project.repo, review["id"])
 
+    # -- every week ---------------------------------------------------------------------------
+
+    def weekly(self) -> None:
+        """Run what is due. A run that was missed is made up for within a day."""
+        now, due = time.time(), None
+        if self.config.weekly:
+            due = hygiene.last_due(self.config.weekly, now)
+        if self.checkup_wanted:
+            self.checkup_wanted = False
+            self.checkup(f"asked {int(now)}")
+        if due is None or now - due > hygiene.DAY or now < self._weekly_again:
+            return
+        name = time.strftime("%Y-%m-%d", time.localtime(due))
+        if self._one("SELECT count(*) AS n FROM checkups WHERE due=?", name)["n"] >= len(
+            self.config.projects
+        ):
+            return
+        self._weekly_again = now + 600  # for what fails now
+        self.checkup(name)
+        for project in self.config.projects:
+            if project.full_weekly:
+                self._weekly_full(project)
+
+    def _weekly_full(self, project: Project) -> None:
+        last = self._one(
+            "SELECT o.* FROM rounds o JOIN reviews r ON r.id=o.review WHERE r.repo=? AND r.branch=? AND r.pr IS NULL"
+            " AND o.state<>'failed' ORDER BY o.number DESC LIMIT 1",
+            project.repo,
+            project.base,
+        )
+        if last is None or last["sha"] != self.trees.tip(project.repo, project.base):
+            self.start_full(project.repo)
+
+    def checkup(self, due: str) -> None:
+        kept = {
+            p.repo: [
+                (r["branch"], r["sha"]) for r in self._all("SELECT * FROM retained WHERE repo=?", p.repo)
+            ]
+            for p in self.config.projects
+        }
+        hosts, missing = hygiene.scan(self.config.hosts, kept)
+        for project in self.config.projects:
+            try:
+                self._checkup(project, due, kept[project.repo], hosts, missing)
+            except Exception:  # tried again in a moment, and must not keep the others waiting
+                log.exception("%s: the weekly check failed", project.repo)
+
+    def _checkup(self, project: Project, due: str, kept: list, hosts: dict, missing: dict) -> None:
+        repo = project.repo
+        if self._one("SELECT 1 FROM checkups WHERE repo=? AND due=?", repo, due):
+            return
+        items = hygiene.candidates(
+            repo,
+            project.base,
+            self.github.pulls(repo),
+            self.trees.branches(repo, project.base, kept),
+            hosts,
+            lambda sha: self.trees.pushed(repo, sha),
+            time.time(),
+            self.config.idle_days,
+        )
+        setting = self._keep_deleting_branches(repo)
+        result = {"items": items, "missing": missing, "setting": setting}
+        text = hygiene.describe(repo, items, missing, setting)
+        if text:
+            payload = {"text": text, "agent": None, "application": project.application}
+            if len(items) > 20:
+                payload |= {"file": json.dumps(result, indent=1), "name": f"{repo.split('/')[1]}-check.json"}
+            self.outbox.add(f"{repo} check {due}", "relay", payload)
+        self._run(
+            "INSERT OR IGNORE INTO checkups(repo,due,at,result) VALUES(?,?,?,?)",
+            repo,
+            due,
+            time.time(),
+            json.dumps(result),
+        )
+
+    def _keep_deleting_branches(self, repo: str) -> str:
+        """GitHub's setting to delete the branch of a merged pull request. Says so if it was off."""
+        if self.github.deletes_branches(repo):
+            return ""
+        why = "no host is set up for that"
+        if self.config.gh_host:
+            change = (
+                "gh",
+                "api",
+                "-X",
+                "PATCH",
+                f"repos/{repo}",
+                "-F",
+                "delete_branch_on_merge=true",
+                "--silent",
+            )
+            try:
+                hygiene.on_host(self.config.gh_host, *change)
+                if self.github.deletes_branches(repo):
+                    return "Automatic deletion of merged branches was off on GitHub. I turned it back on."
+                why = "GitHub still shows it as off"
+            except OSError as error:
+                why = str(error)
+        return f"Automatic deletion of merged branches is off on GitHub, and I couldn't turn it on: {why}."
+
+    def _retain(self, project: Project, branch: str, agent: str) -> str:
+        """Keep the branch as it is now, wherever it is. Later commits on it are kept too, another branch isn't."""
+        last = self._one("SELECT result FROM checkups WHERE repo=? ORDER BY id DESC LIMIT 1", project.repo)
+        items = json.loads(last["result"])["items"] if last else []
+        found = {i["sha"] for i in items if i["name"] == branch and i["sha"]}
+        with contextlib.suppress(RuntimeError):
+            found.add(self.trees.tip(project.repo, branch))
+        if not found:
+            return f"I know no branch {branch} in {project.repo}, on GitHub or in the last weekly check."
+        for sha in found:
+            self._run(
+                "INSERT OR IGNORE INTO retained(repo,branch,sha,agent,at) VALUES(?,?,?,?,?)",
+                project.repo,
+                branch,
+                sha,
+                agent,
+                time.time(),
+            )
+        return f"The weekly check of {project.repo} leaves {branch} alone from now on."
+
     # -- commands from agents -----------------------------------------------------------------
 
     def command(self, agent: str, name: str, repo: str, rest: str) -> str:
-        """`open`, `register`, `continue` or `accept`, already known to come from this agent. Returns the answer for it."""
+        """`open`, `register`, `continue`, `retain` or `accept`, already known to come from this agent. Returns the answer for it."""
         if name == "accept":
             if agent != "thomas":
                 return "Only Thomas can accept a change that skipped review."
@@ -564,6 +689,8 @@ class Service:
                 return f"{project.repo} #{rest} already belongs to {known['agent']}."
             self._run("INSERT OR IGNORE INTO authors VALUES(?,?,?)", project.repo, int(rest), agent)
             return f"You will hear about {project.repo} #{rest}."
+        if name == "retain":
+            return self._retain(project, rest, agent)
         branch, _, title = rest.partition(" ")
         if branch == project.base:
             return f"Push your work to its own branch, not {project.base}."

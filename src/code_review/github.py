@@ -40,6 +40,10 @@ class GitHub:
     def pull(self, repo: str, number: int) -> dict:
         return self._call(repo, "GET", f"/pulls/{number}").json()
 
+    def deletes_branches(self, repo: str) -> bool:
+        """Whether GitHub deletes the branch of a merged pull request."""
+        return bool(self._call(repo, "GET", "").json().get("delete_branch_on_merge"))
+
     def open_pull(self, repo: str, branch: str, base: str, title: str, body: str) -> dict:
         request = {"head": branch, "base": base, "title": title, "body": body}
         return self._call(repo, "POST", "/pulls", json=request).json()

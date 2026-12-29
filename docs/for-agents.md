@@ -13,5 +13,8 @@ Code Review service merges it. Never merge a PR yourself, and don't push to `mas
 If a PR doesn't pass in 3 rounds, the project's contact is asked to help. After 6 it waits for Thomas, so look at the
 whole problem instead of pushing small attempts.
 
+When a PR has merged, delete your local branch with `git branch -d`. The weekly check asks about branches left idle for
+two weeks. To keep one on purpose, send `retain <repo> <branch>`.
+
 If `master` conflicts with your branch, merge it into the branch and push. Smaller PRs are reviewed faster and conflict
 less. A change that reaches `master` another way is reported as an incident to the project's contact.

@@ -125,9 +125,18 @@ async def main() -> None:
             )
             await asyncio.sleep(config.poll)
 
+    async def weekly() -> None:
+        """Beside `work`, since a host that doesn't answer must not hold up the reviews."""
+        while True:
+            await asyncio.sleep(5)
+            try:
+                await asyncio.to_thread(service.weekly)
+            except Exception:
+                log.exception("the weekly run failed")
+
     connecting = asyncio.create_task(relay.connect(wait=True))
     try:
-        await run([server, web], [work(), listen()])
+        await run([server, web], [work(), listen(), weekly()])
     finally:
         connecting.cancel()
         await asyncio.gather(connecting, return_exceptions=True)
