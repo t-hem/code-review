@@ -490,7 +490,7 @@ def test_a_silent_reviewer_is_reminded_once(w):
     w.tick()
     w.restart()
     w.tick()
-    assert len(w.board.sent) == 1 and "submit_review" in str(w.board.sent[0]) and w.board.launches == 1
+    assert len(w.board.sent) == 1 and w.board.sent[0][1].startswith("reminder-") and w.board.launches == 1
     w.store.submit(1, sha, "ok", [], [])
     w.tick()
     assert len(w.github.merges) == 1
