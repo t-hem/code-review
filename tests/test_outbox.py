@@ -30,6 +30,12 @@ class FakeRelay:
         if name == "get_conversation_history":
             text = "\n".join(p["message"] for p in self.posts)
             return ToolResult(text, None if self.history else "no_answer")
+        if name == "get_agent_description":
+            if arguments["agent_id"] != "agt_1":
+                return ToolResult("## Error from get_agent_description\n\nNo participant", "refused")
+            return ToolResult(
+                "| @Other (agt_1) |\n\n## Agent @Wren\n\nID: agt_1\nUsername: @Wren\nApplication: Relay"
+            )
         answer = self.answers.pop(0)
         if answer != "refused":
             self.posts.append(arguments)
@@ -56,6 +62,14 @@ def test_sent_once(outbox):
         outbox.add("k", "relay", {"text": "hello", "file": "# r", "name": "r.md"})
     flush(outbox, relay, 3)
     assert len(relay.posts) == 1 and relay.posts[0]["files"] == ["file_1"] and state(outbox) == "sent"
+
+
+def test_mentions_an_agent_by_name_or_else_by_id(outbox):
+    relay = FakeRelay("sent", "sent")
+    outbox.add("a", "relay", {"text": "hello", "agent": "agt_1"})
+    outbox.add("b", "relay", {"text": "hello", "agent": "agt_2"})
+    flush(outbox, relay)
+    assert [p["message"] for p in relay.posts] == ["@Wren hello\n[a]", "@agt_2 hello\n[b]"]
 
 
 def test_lost_answer_is_not_sent_twice(outbox):
