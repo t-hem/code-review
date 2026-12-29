@@ -1,0 +1,43 @@
+"""The texts for GitHub and Relay. Findings can quote anyone's code, so nothing in them may mention anybody."""
+
+from .origin import OURS
+
+VERDICTS = {"clear": "Clear", "changes_requested": "Changes requested"}
+
+
+def quiet(text: str) -> str:
+    """Break every @mention without changing how it reads."""
+    return text.replace("@", "@\u200b")
+
+
+def markdown(repo: str, pr: int | None, number: int, sha: str, verdict: str, summary: str, findings: list[dict]) -> str:
+    where = f"{repo} #{pr}" if pr else repo
+    parts = [f"# {where}, round {number}", f"**{VERDICTS[verdict]}** at `{sha}`", quiet(summary), "## Open findings"]
+    for item in findings:
+        parts.append(
+            f"### {item['id']} ({item['severity']}): {quiet(item['title'])}\n\n"
+            f"- **Where:** {quiet(item['location'])}\n- **Evidence:** {quiet(item['evidence'])}\n"
+            f"- **Impact:** {quiet(item['impact'])}\n- **Suggested fix:** {quiet(item['fix'])}"
+        )
+    if not findings:
+        parts.append("None.")
+    return "\n\n".join(parts) + "\n"
+
+
+def comment(report: str, key: str) -> str:
+    """The pull request comment. The hidden key lets us find it again after an unclear answer."""
+    return f"{report[:60000]}\n<!-- {key} -->"
+
+
+def post(mention: str, repo: str, pr: int, number: int, sha: str, verdict: str, summary: str, origin: str) -> str:
+    """The Relay post. Only `mention` can notify anyone."""
+    if origin != OURS:
+        next_step = "This PR is from someone else, so it is only reviewed. It won't be fixed or merged automatically."
+    elif verdict == "clear":
+        next_step = "It will be merged automatically once the other checks pass."
+    else:
+        next_step = "Push the fix to this PR to start another round."
+    short = quiet(" ".join(summary.split()))
+    short = short if len(short) <= 600 else short[:600] + "…"
+    head = " · ".join(part for part in (mention, f"{repo} #{pr}", f"Round {number}", f"`{sha[:7]}`") if part)
+    return f"{head}\n{VERDICTS[verdict]}. {short}\n{next_step}\nhttps://github.com/{repo}/pull/{pr}"
