@@ -1,0 +1,9 @@
+# Copy to ~/.config/code-review/config.toml. Beside it, each in a file of mode 600: github-app.pem, relay-token, intake-key.
+app_id = 123456
+trusted = ["your-login"]  # whose own PRs may be merged
+
+[[project]]
+repo = "owner/name"
+application = "Name"  # as in Relay
+base = "master"
+merge = true          # false pauses merging and keeps the reviews

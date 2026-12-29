@@ -4,7 +4,7 @@ OURS = "ours"
 EXTERNAL = "external"
 
 
-def origin(pr: dict, trusted_logins: set[str], opened_by_service: bool = False) -> str:
+def origin(pr: dict, trusted_logins: set[str]) -> str:
     """Classify a GitHub pull request. Anything missing or uncertain is external.
 
     A branch in the repository itself needs write access to push to, so a fork is never ours.
@@ -16,6 +16,6 @@ def origin(pr: dict, trusted_logins: set[str], opened_by_service: bool = False) 
         return EXTERNAL
     if head is None or head != base:
         return EXTERNAL
-    if opened_by_service or login in {name.lower() for name in trusted_logins}:
+    if login in {name.lower() for name in trusted_logins}:
         return OURS
     return EXTERNAL

@@ -3,7 +3,7 @@ import json
 from starlette.testclient import TestClient
 
 from code_review.origin import OURS
-from code_review.reviewer_mcp import build, digest
+from code_review.reviewer_mcp import build
 from code_review.store import Store
 
 
@@ -12,7 +12,10 @@ def test_token_decides_the_review(tmp_path):
     first, second = store.create_review("r", 1, OURS), store.create_review("r", 2, OURS)
     store.start_round(first, "a")
     store.start_round(second, "b")
-    app = build(store, {digest("one"): first, digest("two"): second}, 7810).streamable_http_app()
+    for token, review in (("one", first), ("two", second)):
+        store.add_session(review, token)
+    store.end_session(store.add_session(first, "old"))
+    app = build(store, 7810).streamable_http_app()
 
     with TestClient(app, base_url="http://127.0.0.1:7810") as http:
 
@@ -33,7 +36,7 @@ def test_token_decides_the_review(tmp_path):
         error, text = call("one", "get_review_context")
         assert not error and json.loads(text)["sha"] == "a"
         assert json.loads(call("two", "get_review_context")[1])["sha"] == "b"
-        for bad in (None, "", "three"):
+        for bad in (None, "", "three", "old"):
             assert call(bad, "get_review_context")[0]
         error, text = call("one", "submit_review", sha="b", summary="s", findings=[], prior=[])
         assert error and "not a commit under review" in text

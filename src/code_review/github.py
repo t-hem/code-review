@@ -17,6 +17,7 @@ class NotMergeable(Exception):
 class GitHub:
     def __init__(self, app_id: str, private_key: str, transport=None):
         self.app_id, self._key = app_id, private_key
+        self._login: str | None = None
         self._tokens: dict[str, tuple[str, float]] = {}
         self.http = httpx.Client(
             base_url="https://api.github.com",
@@ -24,6 +25,13 @@ class GitHub:
             timeout=30,
             transport=transport,
         )
+
+    def login(self) -> str:
+        """The account the App acts as."""
+        if self._login is None:
+            headers = {"Authorization": f"Bearer {self._app_token()}"}
+            self._login = self.http.get("/app", headers=headers).raise_for_status().json()["slug"] + "[bot]"
+        return self._login
 
     def pulls(self, repo: str) -> list[dict]:
         """Every open pull request."""
@@ -72,7 +80,11 @@ class GitHub:
     def merge(self, repo: str, number: int, sha: str) -> str:
         """Merge exactly this head and return the merge commit. GitHub refuses if the branch has moved."""
         response = self._call(
-            repo, "PUT", f"/pulls/{number}/merge", json={"sha": sha, "merge_method": "merge"}, allow=(405, 409, 422)
+            repo,
+            "PUT",
+            f"/pulls/{number}/merge",
+            json={"sha": sha, "merge_method": "merge"},
+            allow=(405, 409, 422),
         )
         if response.status_code != 200:
             raise NotMergeable(response.json().get("message", "GitHub refused the merge"))
@@ -90,7 +102,7 @@ class GitHub:
             page += 1
 
     def _call(self, repo: str, method: str, path: str, allow: tuple = (), **options) -> httpx.Response:
-        headers = {"Authorization": f"Bearer {self._token(repo)}"}
+        headers = {"Authorization": f"Bearer {self.token(repo)}"}
         response = self.http.request(method, f"/repos/{repo}{path}", headers=headers, **options)
         if response.status_code == 401:
             self._tokens.pop(repo, None)
@@ -98,14 +110,17 @@ class GitHub:
             response.raise_for_status()
         return response
 
-    def _token(self, repo: str) -> str:
+    def _app_token(self) -> str:
+        now = int(time.time())
+        claims = {"iss": self.app_id, "iat": now - 60, "exp": now + 540}
+        return jwt.encode(claims, self._key, algorithm="RS256")
+
+    def token(self, repo: str) -> str:
         """A token for this one repository, good for an hour."""
         token, expires = self._tokens.get(repo, ("", 0))
         if expires - time.time() > 300:
             return token
-        now = int(time.time())
-        app = jwt.encode({"iss": self.app_id, "iat": now - 60, "exp": now + 540}, self._key, algorithm="RS256")
-        headers = {"Authorization": f"Bearer {app}"}
+        headers = {"Authorization": f"Bearer {self._app_token()}"}
         found = self.http.get(f"/repos/{repo}/installation", headers=headers).raise_for_status().json()
         answer = self.http.post(
             f"/app/installations/{found['id']}/access_tokens",

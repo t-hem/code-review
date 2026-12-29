@@ -1,0 +1,330 @@
+import asyncio
+import json
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+from relay_client import ToolResult
+
+from code_review.checkouts import Checkouts
+from code_review.config import Config, Project
+from code_review.github import NotMergeable
+from code_review.relay import answer, parse
+from code_review.service import Service
+from code_review.store import Store
+from code_review.switchboard import Unknown
+
+BUG = {"severity": "high", "title": "t", "location": "a:1", "evidence": "e", "impact": "i", "fix": "f"}
+
+
+def git(folder, *args):
+    identity = ["-c", "user.name=t", "-c", "user.email=t@localhost"]
+    return subprocess.run(
+        ["git", "-C", str(folder), *identity, *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+class FakeGitHub:
+    def __init__(self, repo):
+        self.repo, self.open, self.checks, self.merges = repo, {}, [], []
+        self.mergeable, self.passing, self.lose_answer = True, True, False
+
+    def login(self):
+        return "app[bot]"
+
+    def add(self, number, branch, login="me", fork=False):
+        self.open[number] = {"branch": branch, "login": login, "fork": fork, "state": "open"}
+
+    def pull(self, repo, number):
+        p = self.open[number]
+        return {
+            "number": number,
+            "state": p["state"],
+            "mergeable": self.mergeable,
+            "user": {"login": p["login"]},
+            "head": {"sha": git(self.repo, "rev-parse", p["branch"]), "repo": {"id": 2 if p["fork"] else 1}},
+            "base": {"ref": "master", "repo": {"id": 1}},
+            "merged": p.get("merged", False),
+            "merged_by": p.get("merged_by"),
+            "merge_commit_sha": "m" * 40,
+        }
+
+    def pulls(self, repo):
+        return [self.pull(repo, n) for n, p in self.open.items() if p["state"] == "open"]
+
+    def start_check(self, repo, sha):
+        self.checks.append(sha)
+        return len(self.checks)
+
+    def others_pass(self, repo, sha):
+        return self.passing
+
+    def merge(self, repo, number, sha):
+        if self.pull(repo, number)["head"]["sha"] != sha:
+            raise NotMergeable("moved")
+        self.open[number] |= {"state": "closed", "merged": True, "merged_by": {"login": "app[bot]"}}
+        self.merges.append((number, sha))
+        if self.lose_answer:
+            raise TimeoutError
+        return "m" * 40
+
+
+class FakeBoard:
+    def __init__(self):
+        self.tasks, self.sent, self.unknown, self.launches = {}, [], False, 0
+
+    def launch(self, **request):
+        self.launches += 1
+        found = next((t for t, r in self.tasks.items() if r["key"] == request["idempotencyKey"]), None)
+        if found is None:
+            found = f"t{len(self.tasks)}"
+            token = request["mcpServers"][0]["headers"]["Authorization"]
+            self.tasks[found] = {
+                "key": request["idempotencyKey"],
+                "status": "running",
+                "end": "open",
+                "token": token,
+            }
+        if self.unknown:
+            raise Unknown(found)
+        return {"id": found, "sessionId": "s" + found}
+
+    def task(self, task):
+        t = self.tasks[task]
+        return {"status": t["status"], "execution": {"status": t["end"], "sessionId": "s" + task}}
+
+    def deliver(self, task, session, content, key):
+        self.sent.append((task, key))
+        return {"state": "queued"}
+
+    def stop(self, task):
+        self.tasks[task] |= {"status": "cancelled", "end": "complete"}
+
+    def running(self):
+        return [t for t, r in self.tasks.items() if r["end"] == "open"]
+
+
+@pytest.fixture
+def w(tmp_path):
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    git(origin, "init", "-q", "-b", "master")
+    world = SimpleNamespace(origin=origin, github=FakeGitHub(origin), board=FakeBoard())
+
+    def commit(branch, name, text):
+        if branch != "master" and not git(origin, "branch", "--list", branch):
+            git(origin, "branch", branch)
+        if git(origin, "branch", "--list"):  # not before the first commit
+            git(origin, "checkout", "-q", branch)
+        (origin / name).write_text(text)
+        git(origin, "add", "-A")
+        git(origin, "commit", "-qm", "c")
+        return git(origin, "rev-parse", "HEAD")
+
+    def restart():
+        config = Config("7", [Project("o/r", "App")], {"me"}, data=tmp_path / "data")
+        world.store = Store(str(tmp_path / "t.db"))
+        trees = Checkouts(tmp_path / "data", lambda repo: None, url=str(origin))
+        world.service = Service(config, world.store, world.github, world.board, trees)
+
+    def outbox(kind="relay"):
+        rows = world.store.db.execute("SELECT * FROM outbox WHERE kind=? ORDER BY rowid", (kind,))
+        return {r["key"]: json.loads(r["payload"]) for r in rows}
+
+    world.commit, world.restart, world.outbox = commit, restart, outbox
+    world.tick = lambda: world.service.tick()
+    commit("master", "a.txt", "one\n")
+    restart()
+    return world
+
+
+def test_whole_cycle(w):
+    first = w.commit("fix", "b.txt", "bug\n")
+    w.github.add(1, "fix")
+    w.service.command("agt_1", "register", "r", "1")
+    w.tick()
+    w.tick()
+    assert w.board.launches == 1 and w.github.checks == [first]
+    tree = w.service.config.data / "trees" / "1"
+    assert git(tree, "rev-parse", "HEAD") == first
+    w.store.submit(1, first, "bad", [BUG], [])
+    w.tick()
+    w.restart()
+    w.tick()
+    posts = w.outbox()
+    assert list(posts) == ["o/r#1 r1"] and posts["o/r#1 r1"]["agent"] == "agt_1"
+    assert [c["passed"] for c in w.outbox("check").values()] == [False] and not w.github.merges
+
+    second = w.commit("fix", "b.txt", "good\n")
+    w.tick()
+    w.tick()
+    assert w.board.launches == 1 and w.board.sent == [("t0", "round-2")]
+    assert git(tree, "rev-parse", "HEAD") == second
+    w.store.submit(1, second, "ok", [], [{"id": "CR-001", "disposition": "resolved", "note": "n"}])
+    w.github.passing = False
+    w.tick()
+    assert not w.github.merges
+    w.github.passing = True
+    w.tick()
+    assert w.github.merges == [(1, second)] and not w.board.running() and not tree.exists()
+    w.tick()
+    assert list(w.outbox()) == ["o/r#1 r1", "o/r#1 r2", "o/r#1 merged"] and len(w.outbox("comment")) == 2
+
+
+def test_push_during_review(w):
+    first = w.commit("fix", "b.txt", "1")
+    w.github.add(1, "fix")
+    w.tick()
+    second = w.commit("fix", "b.txt", "2")
+    w.tick()
+    with pytest.raises(Exception, match="replaced"):
+        w.store.submit(1, first, "ok", [], [])
+    w.tick()
+    assert not w.github.merges
+    w.store.submit(1, second, "ok", [], [])
+    third = w.commit("fix", "b.txt", "3")
+    w.tick()
+    assert not w.github.merges and w.store.current_round(1)["sha"] == third
+
+
+@pytest.mark.parametrize("who", [{"login": "stranger"}, {"fork": True}])
+def test_someone_elses_pr_is_never_reviewed_here_or_merged(w, who):
+    w.commit("fix", "b.txt", "1")
+    w.github.add(1, "fix", **who)
+    for text in "23":
+        w.tick()
+        w.commit("fix", "b.txt", text)
+    w.service.command("agt_1", "register", "r", "1")
+    w.tick()
+    assert not w.board.tasks and not w.github.merges and not w.github.checks
+    assert list(w.outbox()) == ["o/r#1 external"] and w.outbox()["o/r#1 external"]["agent"] is None
+
+
+def test_crashed_reviewer_is_replaced_once_then_fails(w):
+    sha = w.commit("fix", "b.txt", "1")
+    w.github.add(1, "fix")
+    w.tick()
+    w.board.tasks["t0"]["end"] = "complete"
+    w.tick()
+    assert w.board.running() == ["t1"]
+    w.board.tasks["t1"]["status"] = "paused"
+    w.tick()
+    w.tick()
+    assert w.board.launches == 2 and not w.board.running() and w.store.current_round(1)["state"] == "failed"
+    assert (
+        "could not be completed" in w.outbox()["o/r#1 r1"]["text"]
+        and not w.outbox("check")["check o/r#1 r1"]["passed"]
+    )
+    with pytest.raises(Exception, match="replaced"):
+        w.store.submit(1, sha, "late", [], [])
+    assert not w.github.merges
+
+
+def test_unclear_launch_is_not_repeated(w):
+    w.commit("fix", "b.txt", "1")
+    w.github.add(1, "fix")
+    w.board.unknown = True
+    w.tick()
+    w.restart()
+    w.board.unknown = False
+    w.tick()
+    w.tick()
+    assert list(w.board.tasks) == ["t0"] and w.board.launches == 2
+
+
+def clear(w):
+    sha = w.commit("fix", "b.txt", "1")
+    w.github.add(1, "fix")
+    w.tick()
+    w.store.submit(1, sha, "ok", [], [])
+    return sha
+
+
+def test_conflict_is_told_once(w):
+    clear(w)
+    w.github.mergeable = False
+    w.tick()
+    w.tick()
+    assert not w.github.merges and sum("conflicts" in p["text"] for p in w.outbox().values()) == 1
+
+
+def test_master_changed_the_same_file(w):
+    sha = clear(w)
+    w.commit("master", "c.txt", "elsewhere")
+    w.commit("master", "b.txt", "same file")
+    w.tick()
+    assert not w.github.merges and w.store.current_round(1)["number"] == 2
+    w.tick()
+    w.store.submit(1, sha, "still ok", [], [])
+    w.tick()
+    assert w.github.merges == [(1, sha)]
+
+
+def test_master_changed_elsewhere(w):
+    clear(w)
+    w.commit("master", "c.txt", "elsewhere")
+    w.tick()
+    assert len(w.github.merges) == 1
+
+
+def test_lost_merge_answer_is_recorded(w):
+    clear(w)
+    w.github.lose_answer = True
+    w.tick()
+    w.tick()
+    assert len(w.github.merges) == 1 and w.store.db.execute("SELECT count(*) FROM merges").fetchone()[0] == 1
+    assert "o/r#1 merged" in w.outbox() and not w.board.running()
+
+
+def test_closed_and_reopened(w):
+    sha = w.commit("fix", "b.txt", "1")
+    w.github.add(1, "fix")
+    w.tick()
+    w.github.open[1]["state"] = "closed"
+    w.tick()
+    assert not w.board.running()
+    w.github.open[1]["state"] = "open"
+    w.tick()
+    assert w.board.running() == ["t1"]
+    w.store.submit(1, sha, "ok", [], [])
+    w.tick()
+    assert len(w.github.merges) == 1
+
+
+def test_an_old_commit_that_comes_back_is_reviewed_again(w):
+    first = w.commit("fix", "b.txt", "1")
+    w.github.add(1, "fix")
+    w.tick()
+    w.commit("fix", "b.txt", "2")
+    w.tick()
+    git(w.origin, "reset", "-q", "--hard", first)
+    w.tick()
+    assert w.store.current_round(1)["number"] == 3 and w.store.current_round(1)["sha"] == first
+
+
+def test_commands():
+    assert parse("open r fix/a Fix the thing") == ("open", "r", "fix/a Fix the thing")
+    assert parse("Register o/r#12") == ("register", "o/r", "12")
+    assert parse("please open r x y") is None and parse("open r me:fix x") is None
+
+    sent = []
+
+    class Relay:
+        def __init__(self):
+            self.identity = {"id": "agt_me"}
+
+        async def call_tool(self, name, arguments):
+            if name == "get_message":
+                return ToolResult("## Message 5\n\n[5]\n> register r#1", None, {"sender_id": "agt_1"})
+            sent.append(arguments["message"])
+            return ToolResult("ok")
+
+    calls = []
+
+    async def command(*args):
+        calls.append(args)
+        return "done"
+
+    for sender, channel in (("agt_1", None), ("agt_2", None), ("agt_1", "#general"), ("agt_me", None)):
+        asyncio.run(answer(Relay(), {"message_id": 5, "sender_id": sender, "channel": channel}, command))
+    assert calls == [("agt_1", "register", "r", "1")] and sent == ["done"]

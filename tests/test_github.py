@@ -84,7 +84,10 @@ NO_STATUS = (200, {"total_count": 0, "state": "pending"})
     ],
 )
 def test_other_checks(runs, status, expected):
-    routes = {("GET", "/commits/a/check-runs"): (200, {"check_runs": runs}), ("GET", "/commits/a/status"): status}
+    routes = {
+        ("GET", "/commits/a/check-runs"): (200, {"check_runs": runs}),
+        ("GET", "/commits/a/status"): status,
+    }
     assert github(routes)[0].others_pass("o/r", "a") is expected
 
 

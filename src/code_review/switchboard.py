@@ -49,7 +49,11 @@ class Switchboard:
 
     def deliver(self, task: str, session: str, content: str, key: str, mode: str = "active") -> dict:
         body = {"mode": mode, "content": content, "idempotencyKey": key}
-        return self.http.post(f"/tasks/{task}/sessions/{session}/deliveries", json=body).raise_for_status().json()
+        return (
+            self.http.post(f"/tasks/{task}/sessions/{session}/deliveries", json=body)
+            .raise_for_status()
+            .json()
+        )
 
     def delivery(self, task: str, session: str, delivery: str) -> dict:
         path = f"/tasks/{task}/sessions/{session}/deliveries/{delivery}"

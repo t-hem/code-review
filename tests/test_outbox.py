@@ -1,6 +1,5 @@
 import asyncio
 import re
-import sqlite3
 
 import pytest
 from relay_client import ToolResult
@@ -9,13 +8,12 @@ from code_review.origin import EXTERNAL, OURS
 from code_review.outbox import NotSent, Outbox
 from code_review.relay import Poster, unreached
 from code_review.report import comment, markdown, post
+from code_review.store import Store
 
 
 @pytest.fixture
-def outbox():
-    db = sqlite3.connect(":memory:", isolation_level=None)
-    db.row_factory = sqlite3.Row
-    return Outbox(db)
+def outbox(tmp_path):
+    return Outbox(Store(str(tmp_path / "t.db")))
 
 
 class FakeRelay:
@@ -101,7 +99,10 @@ def test_stopped_in_the_middle_looks_first(outbox):
 
 
 def test_unreached():
-    wakes = [{"recipient_id": str(i), "status": s} for i, s in enumerate(["queued", "not_requested", "failed", "batched"])]
+    wakes = [
+        {"recipient_id": str(i), "status": s}
+        for i, s in enumerate(["queued", "not_requested", "failed", "batched"])
+    ]
     assert unreached(ToolResult("", None, {"wakes": wakes})) == ["1", "2"]
 
 

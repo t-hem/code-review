@@ -18,7 +18,7 @@ import httpx
 import uvicorn
 
 from code_review.origin import OURS
-from code_review.reviewer_mcp import build, digest
+from code_review.reviewer_mcp import build
 from code_review.store import Store
 from code_review.switchboard import Switchboard
 
@@ -55,7 +55,9 @@ def wait(what, probe, seconds=240):
 
 def git(repo, *args):
     identity = ["-c", "user.name=trial", "-c", "user.email=trial@localhost"]
-    return subprocess.run(["git", "-C", repo, *identity, *args], check=True, capture_output=True, text=True).stdout
+    return subprocess.run(
+        ["git", "-C", repo, *identity, *args], check=True, capture_output=True, text=True
+    ).stdout
 
 
 def commit(repo, code):
@@ -101,7 +103,9 @@ def main():
     store = Store(str(root / "trial.db"))
     review, other = store.create_review("trial", 1, OURS), store.create_review("trial", 2, OURS)
     token, token2 = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-    app = build(store, {digest(token): review, digest(token2): other}, PORT).streamable_http_app()
+    store.add_session(review, token)
+    store.add_session(other, token2)
+    app = build(store, PORT).streamable_http_app()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="warning"))
     threading.Thread(target=server.run, daemon=True).start()
     if not wait("the MCP server", lambda: server.started, 10):
@@ -142,7 +146,9 @@ def main():
     def crash():
         sha = "0" * 40  # never reviewed: the process is killed first
         store.start_round(other, sha)
-        victim = launch("two", desk2, token2, "First run `sleep 120` in the shell. Then review the current commit.")
+        victim = launch(
+            "two", desk2, token2, "First run `sleep 120` in the shell. Then review the current commit."
+        )
         started = wait("the second reviewer", lambda: sleeping(desk2), 60)
         pids = processes(desk2)
         for pid in pids:
@@ -151,7 +157,9 @@ def main():
             except ProcessLookupError:
                 pass
         end = wait("the crash", lambda: (e := execution(victim["id"])).get("status") == "complete" and e, 60)
-        check(started and pids and end and end["reason"] == "exited", "crash: execution reports the exit", end)
+        check(
+            started and pids and end and end["reason"] == "exited", "crash: execution reports the exit", end
+        )
         check(not store.may_merge(other, sha), "crash: nothing is approved")
 
     # The gate may refuse two launches at once, so the crash test starts after the first launch.
@@ -159,7 +167,9 @@ def main():
     try:
         sha = commit(repo, BUGGY)
         store.start_round(review, sha)
-        task = launch("one", desk, token, f"Remember this for later rounds: {word}. Now review the current commit.")
+        task = launch(
+            "one", desk, token, f"Remember this for later rounds: {word}. Now review the current commit."
+        )
         ids = task["id"], task["sessionId"]
         crashing.start()
         row = result(sha)
@@ -170,8 +180,12 @@ def main():
 
         sha = commit(repo, FIXED)
         store.start_round(review, sha)
-        sent = board.deliver(*ids, "The author pushed a fix. Review the current commit. Put the thing I asked you to"
-                             " remember in the summary.", f"{run}-2")
+        sent = board.deliver(
+            *ids,
+            "The author pushed a fix. Review the current commit. Put the thing I asked you to"
+            " remember in the summary.",
+            f"{run}-2",
+        )
         row = result(sha)
         receipt = board.delivery(*ids, sent["id"])
         check(receipt["state"] == "delivered", "round 2: receipt", receipt["state"])
@@ -182,15 +196,24 @@ def main():
 
         sha = commit(repo, FIXED + "\n\nLIMIT = 10\n")
         store.start_round(review, sha)
-        board.deliver(*ids, "Another push. First run `sleep 20` in the shell, then review the current commit.", f"{run}-3")
+        board.deliver(
+            *ids,
+            "Another push. First run `sleep 20` in the shell, then review the current commit.",
+            f"{run}-3",
+        )
         wait("the busy turn", lambda: sleeping(desk), 60)
         late = board.deliver(*ids, "No new commit. Just reply OK, without tools.", f"{run}-4")
         time.sleep(3)
-        busy = store.db.execute("SELECT submission FROM rounds WHERE sha=?", (sha,)).fetchone()["submission"] is None
+        busy = (
+            store.db.execute("SELECT submission FROM rounds WHERE sha=?", (sha,)).fetchone()["submission"]
+            is None
+        )
         state = board.delivery(*ids, late["id"])["state"]
         check(busy and state == "queued", "busy: a delivery waits", f"busy={busy} state={state}")
         check(result(sha), "busy: the turn still finished")
-        done = wait("the late delivery", lambda: board.delivery(*ids, late["id"])["state"] == "delivered", 120)
+        done = wait(
+            "the late delivery", lambda: board.delivery(*ids, late["id"])["state"] == "delivered", 120
+        )
         check(done, "busy: it is delivered afterwards")
 
         board.stop(task["id"])

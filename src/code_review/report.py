@@ -10,9 +10,16 @@ def quiet(text: str) -> str:
     return text.replace("@", "@\u200b")
 
 
-def markdown(repo: str, pr: int | None, number: int, sha: str, verdict: str, summary: str, findings: list[dict]) -> str:
+def markdown(
+    repo: str, pr: int | None, number: int, sha: str, verdict: str, summary: str, findings: list[dict]
+) -> str:
     where = f"{repo} #{pr}" if pr else repo
-    parts = [f"# {where}, round {number}", f"**{VERDICTS[verdict]}** at `{sha}`", quiet(summary), "## Open findings"]
+    parts = [
+        f"# {where}, round {number}",
+        f"**{VERDICTS[verdict]}** at `{sha}`",
+        quiet(summary),
+        "## Open findings",
+    ]
     for item in findings:
         parts.append(
             f"### {item['id']} ({item['severity']}): {quiet(item['title'])}\n\n"
@@ -29,10 +36,14 @@ def comment(report: str, key: str) -> str:
     return f"{report[:60000]}\n<!-- {key} -->"
 
 
-def post(mention: str, repo: str, pr: int, number: int, sha: str, verdict: str, summary: str, origin: str) -> str:
+def post(
+    mention: str, repo: str, pr: int, number: int, sha: str, verdict: str, summary: str, origin: str
+) -> str:
     """The Relay post. Only `mention` can notify anyone."""
     if origin != OURS:
-        next_step = "This PR is from someone else, so it is only reviewed. It won't be fixed or merged automatically."
+        next_step = (
+            "This PR is from someone else, so it is only reviewed. It won't be fixed or merged automatically."
+        )
     elif verdict == "clear":
         next_step = "It will be merged automatically once the other checks pass."
     else:

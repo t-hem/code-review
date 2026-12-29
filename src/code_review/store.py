@@ -14,13 +14,22 @@ DISPOSITIONS = ("resolved", "still_open", "withdrawn")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS reviews(
   id INTEGER PRIMARY KEY, repo TEXT NOT NULL, pr INTEGER, origin TEXT NOT NULL CHECK(origin IN ('ours','external')),
-  created REAL NOT NULL, UNIQUE(repo, pr));
+  state TEXT NOT NULL DEFAULT 'open', created REAL NOT NULL, UNIQUE(repo, pr));
 CREATE TRIGGER IF NOT EXISTS origin_is_fixed BEFORE UPDATE OF origin ON reviews
   WHEN NEW.origin <> OLD.origin BEGIN SELECT RAISE(ABORT, 'the origin of a review cannot change'); END;
 CREATE TABLE IF NOT EXISTS rounds(
   id INTEGER PRIMARY KEY, review INTEGER NOT NULL REFERENCES reviews(id), number INTEGER NOT NULL, sha TEXT NOT NULL,
-  state TEXT NOT NULL DEFAULT 'reviewing', summary TEXT, submission TEXT, created REAL NOT NULL,
-  UNIQUE(review, sha), UNIQUE(review, number));
+  base TEXT, state TEXT NOT NULL DEFAULT 'reviewing', summary TEXT, submission TEXT, created REAL NOT NULL,
+  asked REAL, attempts INTEGER NOT NULL DEFAULT 0, check_id INTEGER, reported INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(review, number));
+CREATE TABLE IF NOT EXISTS sessions(
+  id INTEGER PRIMARY KEY, review INTEGER NOT NULL REFERENCES reviews(id), token TEXT NOT NULL UNIQUE,
+  task TEXT, session TEXT, state TEXT NOT NULL DEFAULT 'launching', used REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS authors(
+  repo TEXT NOT NULL, pr INTEGER NOT NULL, agent TEXT NOT NULL, PRIMARY KEY(repo, pr));
+CREATE TABLE IF NOT EXISTS merges(
+  repo TEXT NOT NULL, sha TEXT NOT NULL, review INTEGER NOT NULL REFERENCES reviews(id), at REAL NOT NULL,
+  PRIMARY KEY(repo, sha));
 CREATE TABLE IF NOT EXISTS findings(
   id INTEGER PRIMARY KEY, review INTEGER NOT NULL REFERENCES reviews(id), number INTEGER NOT NULL,
   first_round INTEGER NOT NULL REFERENCES rounds(id), severity TEXT NOT NULL, title TEXT NOT NULL,
@@ -38,33 +47,46 @@ class Refused(Exception):
 
 class Store:
     def __init__(self, path: str):
-        self.db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
-        self.lock = threading.RLock()  # one connection, so one transaction at a time
-        self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA foreign_keys=ON")
+        self.path, self._local = path, threading.local()
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
+
+    @property
+    def db(self) -> sqlite3.Connection:
+        """This thread's own connection, so that no thread writes inside another's transaction."""
+        if not hasattr(self._local, "db"):
+            db = sqlite3.connect(self.path, isolation_level=None, timeout=10)
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA foreign_keys=ON")
+            self._local.db = db
+        return self._local.db
 
     def create_review(self, repo: str, pr: int | None, origin: str) -> int:
         return self.db.execute(
             "INSERT INTO reviews(repo,pr,origin,created) VALUES(?,?,?,?)", (repo, pr, origin, time.time())
         ).lastrowid
 
-    def start_round(self, review: int, sha: str) -> int:
-        """Begin reviewing a commit and return the round's number. The same commit again changes nothing."""
+    def start_round(self, review: int, sha: str, base: str | None = None, again: bool = False) -> int:
+        """Begin reviewing a commit and return the round's number. The commit under review again changes nothing,
+        unless `again` asks for a new look at it. An older commit that came back gets a new round."""
         with self._transaction():
-            found = self.db.execute("SELECT number FROM rounds WHERE review=? AND sha=?", (review, sha)).fetchone()
-            if found:
-                return found["number"]
-            self.db.execute("UPDATE rounds SET state='superseded' WHERE review=? AND state='reviewing'", (review,))
+            current = self.current_round(review)
+            if current and current["sha"] == sha and not again:
+                return current["number"]
+            self.db.execute(
+                "UPDATE rounds SET state='superseded' WHERE review=? AND state='reviewing'", (review,)
+            )
             number = self._next("rounds", review)
             self.db.execute(
-                "INSERT INTO rounds(review,number,sha,created) VALUES(?,?,?,?)", (review, number, sha, time.time())
+                "INSERT INTO rounds(review,number,sha,base,created) VALUES(?,?,?,?,?)",
+                (review, number, sha, base, time.time()),
             )
             return number
 
     def open_findings(self, review: int) -> list[dict]:
-        rows = self.db.execute("SELECT * FROM findings WHERE review=? AND state='open' ORDER BY number", (review,))
+        rows = self.db.execute(
+            "SELECT * FROM findings WHERE review=? AND state='open' ORDER BY number", (review,)
+        )
         return [{"id": label(r["number"]), **{k: r[k] for k in FIELDS}} for r in rows]
 
     def current_round(self, review: int) -> sqlite3.Row | None:
@@ -76,9 +98,13 @@ class Store:
         """Save one round's result. Repeating the same submission returns the same answer."""
         submission = json.dumps([summary, findings, prior], sort_keys=True)
         with self._transaction():
-            row = self.db.execute("SELECT * FROM rounds WHERE review=? AND sha=?", (review, sha)).fetchone()
+            row = self.db.execute(
+                "SELECT * FROM rounds WHERE review=? AND sha=? ORDER BY number DESC LIMIT 1", (review, sha)
+            ).fetchone()
             if row is None:
-                raise Refused(f"{sha} is not a commit under review. Call get_review_context for the current one.")
+                raise Refused(
+                    f"{sha} is not a commit under review. Call get_review_context for the current one."
+                )
             if row["submission"] is not None:
                 if row["submission"] != submission:
                     raise Refused("A different result is already saved for this commit.")
@@ -102,26 +128,37 @@ class Store:
                     (review, self._next("findings", review), row["id"], *(item[k] for k in FIELDS)),
                 )
             blocking = self.db.execute(
-                f"SELECT count(*) FROM findings WHERE review=? AND state='open' AND severity IN {BLOCKING}", (review,)
+                f"SELECT count(*) FROM findings WHERE review=? AND state='open' AND severity IN {BLOCKING}",
+                (review,),
             ).fetchone()[0]
             state = "changes_requested" if blocking else "clear"
             self.db.execute(
-                "UPDATE rounds SET state=?,summary=?,submission=? WHERE id=?", (state, summary, submission, row["id"])
+                "UPDATE rounds SET state=?,summary=?,submission=? WHERE id=?",
+                (state, summary, submission, row["id"]),
             )
             return self._answer(review, row["id"])
 
     def may_merge(self, review: int, head: str) -> bool:
         """Only our own PR, and only if its current head is the newest commit reviewed and came out clear."""
-        row = self.db.execute("SELECT origin, pr FROM reviews WHERE id=?", (review,)).fetchone()
+        row = self.db.execute("SELECT origin, pr, state FROM reviews WHERE id=?", (review,)).fetchone()
         current = self.current_round(review)
         return bool(
             row
             and row["origin"] == OURS
             and row["pr"] is not None
+            and row["state"] == "open"
             and current
             and current["sha"] == head
             and current["state"] == "clear"
         )
+
+    def add_session(self, review: int, token: str) -> int:
+        return self.db.execute(
+            "INSERT INTO sessions(review,token,used) VALUES(?,?,?)", (review, token, time.time())
+        ).lastrowid
+
+    def end_session(self, session: int) -> None:
+        self.db.execute("UPDATE sessions SET state='ended' WHERE id=?", (session,))
 
     def _check(self, review: int, findings: list[dict], prior: list[dict]) -> None:
         if any(f["severity"] not in SEVERITIES for f in findings):
@@ -131,18 +168,28 @@ class Store:
         wanted = [f["id"] for f in self.open_findings(review)]
         given = [p["id"] for p in prior]
         if sorted(wanted) != sorted(given):
-            raise Refused("Give each earlier open finding exactly one disposition: " + (", ".join(wanted) or "none open"))
+            raise Refused(
+                "Give each earlier open finding exactly one disposition: "
+                + (", ".join(wanted) or "none open")
+            )
 
     def _answer(self, review: int, round_id: int) -> dict:
         row = self.db.execute("SELECT number,sha,state FROM rounds WHERE id=?", (round_id,)).fetchone()
         new = self.db.execute("SELECT number FROM findings WHERE first_round=? ORDER BY number", (round_id,))
-        return {"round": row["number"], "sha": row["sha"], "verdict": row["state"], "new": [label(r[0]) for r in new]}
+        return {
+            "round": row["number"],
+            "sha": row["sha"],
+            "verdict": row["state"],
+            "new": [label(r[0]) for r in new],
+        }
 
     def _next(self, table: str, review: int) -> int:
-        return self.db.execute(f"SELECT coalesce(max(number),0)+1 FROM {table} WHERE review=?", (review,)).fetchone()[0]
+        return self.db.execute(
+            f"SELECT coalesce(max(number),0)+1 FROM {table} WHERE review=?", (review,)
+        ).fetchone()[0]
 
     def _transaction(self):
-        return _Transaction(self.db, self.lock)
+        return _Transaction(self.db)
 
 
 FIELDS = ("severity", "title", "location", "evidence", "impact", "fix")
@@ -153,19 +200,11 @@ def label(number: int) -> str:
 
 
 class _Transaction:
-    def __init__(self, db: sqlite3.Connection, lock: threading.RLock):
-        self.db, self.lock = db, lock
+    def __init__(self, db: sqlite3.Connection):
+        self.db = db
 
     def __enter__(self):
-        self.lock.acquire()
-        try:
-            self.db.execute("BEGIN IMMEDIATE")
-        except BaseException:
-            self.lock.release()
-            raise
+        self.db.execute("BEGIN IMMEDIATE")
 
     def __exit__(self, kind, *_):
-        try:
-            self.db.execute("ROLLBACK" if kind else "COMMIT")
-        finally:
-            self.lock.release()
+        self.db.execute("ROLLBACK" if kind else "COMMIT")

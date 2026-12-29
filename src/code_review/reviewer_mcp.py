@@ -1,7 +1,5 @@
 """The MCP tools a reviewer gets. Its bearer token decides which review it may touch."""
 
-import hashlib
-import hmac
 from typing import Literal
 
 from mcp.server.fastmcp import Context, FastMCP
@@ -26,21 +24,17 @@ class Prior(BaseModel):
     note: str
 
 
-def digest(token: str) -> str:
-    return hashlib.sha256(token.encode()).hexdigest()
-
-
-def build(store: Store, tokens: dict[str, int], port: int) -> FastMCP:
-    """`tokens` maps the digest of a reviewer's token to its review."""
+def build(store: Store, port: int) -> FastMCP:
     server = FastMCP("code-review", host="127.0.0.1", port=port, stateless_http=True, json_response=True)
 
     def review_of(ctx: Context) -> int:
         header = ctx.request_context.request.headers.get("authorization", "")
-        given = digest(header.removeprefix("Bearer "))
-        for known, review in tokens.items():
-            if hmac.compare_digest(known, given):
-                return review
-        raise ToolError("Unknown reviewer token")
+        row = store.db.execute(
+            "SELECT review FROM sessions WHERE token=? AND state<>'ended'", (header.removeprefix("Bearer "),)
+        ).fetchone()
+        if row is None:
+            raise ToolError("Unknown reviewer token")
+        return row["review"]
 
     @server.tool()
     def get_review_context(ctx: Context) -> dict:
@@ -57,7 +51,9 @@ def build(store: Store, tokens: dict[str, int], port: int) -> FastMCP:
         }
 
     @server.tool()
-    def submit_review(ctx: Context, sha: str, summary: str, findings: list[Finding], prior: list[Prior]) -> dict:
+    def submit_review(
+        ctx: Context, sha: str, summary: str, findings: list[Finding], prior: list[Prior]
+    ) -> dict:
         """Report the result for one commit. Call it once per round.
 
         `findings` holds new findings only; the service numbers them. `prior` gives every earlier open finding, by
@@ -65,7 +61,11 @@ def build(store: Store, tokens: dict[str, int], port: int) -> FastMCP:
         """
         try:
             return store.submit(
-                review_of(ctx), sha, summary, [f.model_dump() for f in findings], [p.model_dump() for p in prior]
+                review_of(ctx),
+                sha,
+                summary,
+                [f.model_dump() for f in findings],
+                [p.model_dump() for p in prior],
             )
         except Refused as error:
             raise ToolError(str(error)) from None

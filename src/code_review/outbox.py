@@ -1,9 +1,10 @@
 """Messages that must go out once, retried on their own and apart from any review."""
 
 import json
-import sqlite3
 import time
 from collections.abc import Awaitable, Callable
+
+from .store import Store
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS outbox(
@@ -21,9 +22,13 @@ Handler = Callable[[str, dict, bool], Awaitable[str]]
 
 
 class Outbox:
-    def __init__(self, db: sqlite3.Connection):
-        self.db = db
-        db.executescript(SCHEMA)
+    def __init__(self, store: Store):
+        self.store = store
+        self.db.executescript(SCHEMA)
+
+    @property
+    def db(self):
+        return self.store.db
 
     def add(self, key: str, kind: str, payload: dict) -> None:
         """Queue a message. The same key again changes nothing."""
@@ -41,7 +46,9 @@ class Outbox:
                 continue
             maybe = row["state"] == "sending"  # we stopped, or got no answer, in the middle of an attempt
             attempts = row["attempts"] + 1
-            self.db.execute("UPDATE outbox SET state='sending',attempts=? WHERE key=?", (attempts, row["key"]))
+            self.db.execute(
+                "UPDATE outbox SET state='sending',attempts=? WHERE key=?", (attempts, row["key"])
+            )
             try:
                 ref = await handlers[row["kind"]](row["key"], json.loads(row["payload"]), maybe)
             except Exception as error:  # noqa: BLE001 - one bad message must not hold up the others
@@ -52,4 +59,6 @@ class Outbox:
                     (state, due, f"{type(error).__name__}: {error}"[:500], row["key"]),
                 )
             else:
-                self.db.execute("UPDATE outbox SET state='sent',ref=?,error=NULL WHERE key=?", (ref, row["key"]))
+                self.db.execute(
+                    "UPDATE outbox SET state='sent',ref=?,error=NULL WHERE key=?", (ref, row["key"])
+                )

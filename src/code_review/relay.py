@@ -1,8 +1,27 @@
-"""Posting to Relay, once, also when an answer got lost."""
+"""Relay: posting once, also when an answer got lost, and the commands agents send."""
+
+import re
 
 from relay_client import RelayClient, RelayError, RelayUnavailable, ToolResult
 
 from .outbox import NotSent
+
+COMMAND = re.compile(
+    r"(open)\s+([\w./-]+)\s+([\w./-]+(?:\s+.+)?)|(register)\s+([\w./-]+?)\s*#(\d+)", re.IGNORECASE
+)
+HELP = (
+    "Send one of these as a direct message:\n"
+    "open <repo> <branch> <title>   opens a PR for a branch you pushed\n"
+    "register <repo>#<number>   tells me a PR is yours"
+)
+
+
+def parse(line: str) -> tuple[str, str, str] | None:
+    match = COMMAND.fullmatch(line.strip().strip("`"))
+    if not match:
+        return None
+    name, repo, rest = [g for g in match.groups() if g is not None]
+    return name.lower(), repo, rest
 
 
 class Poster:
@@ -10,11 +29,13 @@ class Poster:
         self.relay, self.channel = relay, channel
 
     async def send(self, key: str, payload: dict, maybe_sent: bool) -> str:
-        """An outbox handler. `payload` has `text` and, for a report, `file` and `name`."""
+        """An outbox handler. Mentions `agent`, or the contact of `application` if there is no agent."""
         marker = f"[{key}]"
         if maybe_sent and (found := await self._find(marker)):
             return found
-        arguments = {"channel": self.channel, "message": f"{payload['text']}\n{marker}"}
+        mention = f"@{payload['agent']}" if payload.get("agent") else await self._contact(payload)
+        text = " ".join(part for part in (mention, payload["text"]) if part)
+        arguments = {"channel": self.channel, "message": f"{text}\n{marker}"}
         if payload.get("file"):
             try:
                 upload = await self.relay.upload(payload["file"].encode(), payload["name"])
@@ -26,7 +47,20 @@ class Poster:
             raise NotSent(str(result))
         if result.failure:
             raise RelayUnavailable(str(result))
-        return str(result.data["message_id"])
+        posted = result.data["message_id"]
+        if payload.get("agent") in unreached(result) and (contact := await self._contact(payload)):
+            # Best effort: the author still finds the post when their session is back.
+            note = f"{contact} The author can't be woken right now. Can you see to this?\n{marker}"
+            await self.relay.call_tool(
+                "post_to_channel", {"channel": self.channel, "message": note, "reply_to": posted}
+            )
+        return str(posted)
+
+    async def _contact(self, payload: dict) -> str | None:
+        if not payload.get("application"):
+            return None
+        found = await self.relay.call_tool("get_application_contact", {"application": payload["application"]})
+        return found.data.get("mention") if not found.is_error else None
 
     async def _find(self, marker: str) -> str | None:
         """Whether an earlier attempt arrived. Raises if Relay can't say, so that nothing is sent twice."""
@@ -38,5 +72,22 @@ class Poster:
 
 
 def unreached(result: ToolResult) -> list[str]:
-    """Who a message didn't wake and won't, so that the project's owner can be told instead."""
-    return [w["recipient_id"] for w in result.data.get("wakes", []) if w["status"] in ("not_requested", "failed")]
+    """Who a message didn't wake and won't, so that the project's contact can be told instead."""
+    return [
+        w["recipient_id"] for w in result.data.get("wakes", []) if w["status"] in ("not_requested", "failed")
+    ]
+
+
+async def answer(relay: RelayClient, message: dict, command) -> None:
+    """Carry out what a direct message asks. The sender is who Relay recorded, never what the text claims."""
+    if message["channel"] is not None or message["sender_id"] == relay.identity["id"]:
+        return
+    read = await relay.call_tool("get_message", {"message_id": message["message_id"]})
+    if read.is_error or read.data.get("sender_id") != message["sender_id"]:
+        return
+    lines = [line[2:] for line in read.splitlines() if line.startswith("> ")]
+    asked = next((found for line in lines if (found := parse(line))), None)
+    said = await command(message["sender_id"], *asked) if asked else HELP
+    await relay.call_tool(
+        "send_dm", {"recipient_id": message["sender_id"], "message": said, "reply_to": message["message_id"]}
+    )

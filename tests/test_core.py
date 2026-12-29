@@ -23,10 +23,8 @@ def pr(login="t-hem", head=1, base=1):
 def test_origin():
     trusted = {"T-Hem"}
     assert origin(pr(), trusted) == OURS
-    assert origin(pr("code-review[bot]"), trusted, opened_by_service=True) == OURS
     assert origin(pr("stranger"), trusted) == EXTERNAL
     assert origin(pr(head=2), trusted) == EXTERNAL
-    assert origin(pr(head=2), trusted, opened_by_service=True) == EXTERNAL
     assert origin({**pr(), "head": {"repo": None}}, trusted) == EXTERNAL
     assert origin(pr(head=None, base=None), trusted) == EXTERNAL
     assert origin({}, trusted) == EXTERNAL
@@ -57,7 +55,9 @@ def test_fix_keeps_the_finding_id(store):
     ]
     assert store.submit(review, "b", "s", [], prior)["verdict"] == "clear"
     assert [f["id"] for f in store.open_findings(review)] == ["CR-002"]
-    assert store.may_merge(review, "b") and not store.may_merge(review, "a") and not store.may_merge(review, "c")
+    assert (
+        store.may_merge(review, "b") and not store.may_merge(review, "a") and not store.may_merge(review, "c")
+    )
 
 
 def test_push_during_review(store):

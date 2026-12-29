@@ -2,13 +2,16 @@
 
 Reviews every pull request of agent-developed projects, and merges the ones that pass. See [PLAN.md](PLAN.md).
 
-**Status:** milestone 0. The review store, the reviewer's MCP tools and the Switchboard client exist. Clients for GitHub and
-Relay are tested against fakes only. The service that joins them is not written yet, so nothing is reviewed or merged.
+**Status:** milestone 1. The service reviews and merges pull requests from start to finish against fakes; the first real
+run is in a sandbox repository. No other project uses it yet.
 
 ```sh
 uv sync
 uv run pytest
 ```
+
+To run the service, copy `config.example.toml` as it says, then `uv run python -m code_review`. Agents send `reviewbot` a
+direct message in Relay: `open <repo> <branch> <title>`, or `register <repo>#<number>` for a PR that exists.
 
 `scripts/vibe_trial.py` proves a multi-round reviewer through a real Switchboard. It passed on 2026-12-29 with Vibe 3.2.9
 and GLM 5.3. Run it again after an update of Vibe, Harness Bridge or Switchboard. It needs the task intake key in

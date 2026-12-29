@@ -1,0 +1,39 @@
+import pathlib
+import tomllib
+from dataclasses import dataclass, field
+
+DATA = pathlib.Path("~/.local/share/code-review").expanduser()
+HOME = pathlib.Path("~/.config/code-review").expanduser()
+
+
+@dataclass(frozen=True)
+class Project:
+    repo: str
+    application: str  # as Relay knows it, to find the contact
+    base: str = "master"
+    merge: bool = True  # false pauses merging and keeps the reviews
+    harness: str = "vibe"
+    model: str = "glm-5-3"
+
+
+@dataclass(frozen=True)
+class Config:
+    app_id: str
+    projects: list[Project]
+    trusted: set[str] = field(default_factory=set)
+    data: pathlib.Path = DATA
+    port: int = 7810
+    poll: float = 20
+    switchboard: str = "http://127.0.0.1:7777"
+    relay: str = "http://127.0.0.1:7788"
+    channel: str = "#general"
+
+
+def load(path: pathlib.Path) -> Config:
+    raw = tomllib.loads(path.read_text())
+    projects = [Project(**p) for p in raw.pop("project", [])]
+    if "data" in raw:
+        raw["data"] = pathlib.Path(raw["data"]).expanduser()
+    return Config(
+        **raw | {"app_id": str(raw["app_id"]), "projects": projects, "trusted": set(raw.get("trusted", []))}
+    )
