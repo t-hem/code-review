@@ -5,6 +5,7 @@ import re
 from relay_client import RelayClient, RelayError, RelayUnavailable, ToolResult
 
 from .outbox import NotSent
+from .store import Store
 
 COMMAND = re.compile(
     r"(open)\s+([\w./-]+)\s+([\w./-]+(?:\s+.+)?)|(register)\s+([\w./-]+?)\s*#(\d+)", re.IGNORECASE
@@ -78,16 +79,21 @@ def unreached(result: ToolResult) -> list[str]:
     ]
 
 
-async def answer(relay: RelayClient, message: dict, command) -> None:
-    """Carry out what a direct message asks. The sender is who Relay recorded, never what the text claims."""
-    if message["channel"] is not None or message["sender_id"] == relay.identity["id"]:
+async def answer(relay: RelayClient, store: Store, message: dict, command) -> None:
+    """Carry out what a direct message asks. The sender is who Relay recorded, never what the text claims.
+
+    After a restart Relay sends every unread message again, so the ones already answered are remembered."""
+    number, sender = message["message_id"], message["sender_id"]
+    if message["channel"] is not None or sender == relay.identity["id"]:
         return
-    read = await relay.call_tool("get_message", {"message_id": message["message_id"]})
-    if read.is_error or read.data.get("sender_id") != message["sender_id"]:
+    if store.db.execute("SELECT 1 FROM answered WHERE message=?", (number,)).fetchone():
+        return
+    read = await relay.call_tool("get_message", {"message_id": number})
+    if read.is_error or read.data.get("sender_id") != sender:
         return
     lines = [line[2:] for line in read.splitlines() if line.startswith("> ")]
     asked = next((found for line in lines if (found := parse(line))), None)
-    said = await command(message["sender_id"], *asked) if asked else HELP
-    await relay.call_tool(
-        "send_dm", {"recipient_id": message["sender_id"], "message": said, "reply_to": message["message_id"]}
-    )
+    said = await command(sender, *asked) if asked else HELP
+    sent = await relay.call_tool("send_dm", {"recipient_id": sender, "message": said, "reply_to": number})
+    if sent.failure not in ("refused", "unreachable"):
+        store.db.execute("INSERT OR IGNORE INTO answered VALUES(?)", (number,))

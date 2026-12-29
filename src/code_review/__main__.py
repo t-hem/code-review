@@ -75,7 +75,7 @@ async def main() -> None:
     async def listen() -> None:
         async for wake in relay.wakes():
             for message in wake.messages:
-                await answer(relay, message, command)
+                await answer(relay, store, message, command)
 
     async def work() -> None:
         while not server.started:

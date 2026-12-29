@@ -322,7 +322,10 @@ class Service:
         except httpx.HTTPStatusError as error:
             if error.response.status_code != 422:
                 raise
-            return f"GitHub refused: is {branch} pushed, does it have new commits, and has it no PR yet? For one that exists, send: register {repo}#<number>"
+            known = [p for p in self.github.pulls(project.repo) if p["head"].get("ref") == branch]
+            if known:  # asked before, or opened by hand
+                return self.command(agent, "register", repo, str(known[0]["number"]))
+            return f"GitHub refused. Is {branch} pushed, and does it have commits that {project.base} lacks?"
         self._run("INSERT OR REPLACE INTO authors VALUES(?,?,?)", project.repo, number, agent)
         return f"Opened https://github.com/{project.repo}/pull/{number}. The review starts by itself. Don't merge it."
 

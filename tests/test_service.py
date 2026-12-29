@@ -3,6 +3,7 @@ import json
 import subprocess
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from relay_client import ToolResult
 
@@ -42,7 +43,11 @@ class FakeGitHub:
             "state": p["state"],
             "mergeable": self.mergeable,
             "user": {"login": p["login"]},
-            "head": {"sha": git(self.repo, "rev-parse", p["branch"]), "repo": {"id": 2 if p["fork"] else 1}},
+            "head": {
+                "ref": p["branch"],
+                "sha": git(self.repo, "rev-parse", p["branch"]),
+                "repo": {"id": 2 if p["fork"] else 1},
+            },
             "base": {"ref": "master", "repo": {"id": 1}},
             "merged": p.get("merged", False),
             "merged_by": p.get("merged_by"),
@@ -302,12 +307,12 @@ def test_an_old_commit_that_comes_back_is_reviewed_again(w):
     assert w.store.current_round(1)["number"] == 3 and w.store.current_round(1)["sha"] == first
 
 
-def test_commands():
+def test_commands(tmp_path):
     assert parse("open r fix/a Fix the thing") == ("open", "r", "fix/a Fix the thing")
     assert parse("Register o/r#12") == ("register", "o/r", "12")
     assert parse("please open r x y") is None and parse("open r me:fix x") is None
 
-    sent = []
+    sent, calls, answers = [], [], ["unreachable", None, None, None]
 
     class Relay:
         def __init__(self):
@@ -317,14 +322,34 @@ def test_commands():
             if name == "get_message":
                 return ToolResult("## Message 5\n\n[5]\n> register r#1", None, {"sender_id": "agt_1"})
             sent.append(arguments["message"])
-            return ToolResult("ok")
-
-    calls = []
+            return ToolResult("", answers.pop(0))
 
     async def command(*args):
         calls.append(args)
         return "done"
 
-    for sender, channel in (("agt_1", None), ("agt_2", None), ("agt_1", "#general"), ("agt_me", None)):
-        asyncio.run(answer(Relay(), {"message_id": 5, "sender_id": sender, "channel": channel}, command))
-    assert calls == [("agt_1", "register", "r", "1")] and sent == ["done"]
+    def ask(sender, channel):
+        message = {"message_id": 5, "sender_id": sender, "channel": channel}
+        asyncio.run(answer(Relay(), Store(str(tmp_path / "t.db")), message, command))
+
+    for sender, channel in (("agt_2", None), ("agt_1", "#general"), ("agt_me", None)):
+        ask(sender, channel)
+    assert not calls
+    for _ in range(4):  # as after a restart: tried again until answered, and then never
+        ask("agt_1", None)
+    assert calls == [("agt_1", "register", "r", "1")] * 2 and sent == ["done"] * 2
+
+
+def test_open_for_a_branch_that_has_a_pr(w):
+    w.commit("fix", "b.txt", "1")
+    w.github.add(1, "fix")
+
+    def refuse(*_):
+        raise httpx.HTTPStatusError(
+            "", request=httpx.Request("POST", "http://x"), response=httpx.Response(422)
+        )
+
+    w.github.open_pull = refuse
+    assert "You will hear about o/r #1" in w.service.command("agt_1", "open", "r", "fix Title")
+    assert "belongs to agt_1" in w.service.command("agt_2", "open", "r", "fix Title")
+    assert "GitHub refused" in w.service.command("agt_1", "open", "r", "other Title")
