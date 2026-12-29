@@ -239,9 +239,9 @@ def main():
         failed = [name for ok, name, _ in results if not ok]
         print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed", failed or "", flush=True)
         server.should_exit = True
-    if failed:
-        raise SystemExit(1)
 
 
 if __name__ == "__main__":
     main()
+    # Here and not in main, which returns early when it can't go on.
+    raise SystemExit(any(not ok for ok, _, _ in results))
