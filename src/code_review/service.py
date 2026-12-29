@@ -89,6 +89,8 @@ class Service:
     def __init__(self, config: Config, store: Store, github: GitHub, board: Switchboard, trees: Checkouts):
         self.config, self.store, self.github, self.board, self.trees = config, store, github, board, trees
         self.outbox = Outbox(store)
+        if config.weekly:
+            hygiene.last_due(config.weekly, time.time())  # refuses to start with a schedule it can't read
         self.checkup_wanted, self._weekly_again = False, 0.0
 
     def tick(self) -> None:
@@ -555,7 +557,10 @@ class Service:
         self.checkup(name)
         for project in self.config.projects:
             if project.full_weekly:
-                self._weekly_full(project)
+                try:
+                    self._weekly_full(project)
+                except Exception:
+                    log.exception("%s: the weekly full review did not start", project.repo)
 
     def _weekly_full(self, project: Project) -> None:
         last = self._one(
@@ -594,13 +599,14 @@ class Service:
             lambda sha: self.trees.pushed(repo, sha),
             time.time(),
             self.config.idle_days,
+            set(kept),
         )
         setting = self._keep_deleting_branches(repo)
         result = {"items": items, "missing": missing, "setting": setting}
-        text = hygiene.describe(repo, items, missing, setting)
+        text, cut = hygiene.describe(repo, items, missing, setting)
         if text:
             payload = {"text": text, "agent": None, "application": project.application}
-            if len(items) > 20:
+            if cut:
                 payload |= {"file": json.dumps(result, indent=1), "name": f"{repo.split('/')[1]}-check.json"}
             self.outbox.add(f"{repo} check {due}", "relay", payload)
         self._run(
