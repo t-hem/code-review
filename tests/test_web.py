@@ -2,7 +2,7 @@ import dataclasses
 
 import pytest
 from starlette.testclient import TestClient
-from test_service import BUG, w  # noqa: F401 - a fixture
+from test_service import BUG, fail_rounds, w  # noqa: F401 - a fixture
 
 from code_review.web import build
 
@@ -77,3 +77,14 @@ def test_project_rules_reach_the_reviewer(web):
     w.github.add(1, "fix")
     w.tick()
     assert "Never touch {data}/." in w.board.tasks["t0"]["prompt"]
+
+
+def test_allow_more_rounds(web):
+    w = web.w  # noqa: F811
+    assert web.post("/reviews/1/continue", headers=HERE).status_code == 409
+    fail_rounds(w, 1, 6)
+    assert "Paused after too many rounds" in web.get("/").text
+    assert "Allow more rounds" in web.get("/reviews/1").text
+    assert web.post("/reviews/1/continue").status_code == 403
+    assert web.post("/reviews/1/continue", headers=HERE).status_code == 303
+    assert "Allow more rounds" not in web.get("/reviews/1").text

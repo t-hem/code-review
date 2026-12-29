@@ -91,6 +91,8 @@ def build(service: Service) -> Starlette:
                 state = "Someone else's, not reviewed yet"
             elif r["state"] != "open":
                 state = tone(r["state"], r["state"].capitalize())
+            elif service.paused(r["id"]):
+                state = tone("failed", "Paused after too many rounds")
             else:
                 state = tone(last["state"], WORDS[last["state"]]) if last else "Waiting"
             name = f'<a href="/reviews/{r["id"]}">{escape(r["repo"])} #{r["pr"]}</a>'
@@ -129,6 +131,9 @@ def build(service: Service) -> Starlette:
             body += "<p>No reviewer finished this round, so the PR is blocked.</p>" + button(
                 f"/reviews/{number}/retry", "Try again"
             )
+        if r["state"] == "open" and service.paused(number):
+            body += "<p>Too many rounds without passing, so new pushes aren't reviewed.</p>"
+            body += button(f"/reviews/{number}/continue", "Allow more rounds")
         rounds = [
             [
                 str(x["number"]),
@@ -173,6 +178,15 @@ def build(service: Service) -> Starlette:
             return refuse("This review isn't waiting for a retry any more.", 409)
         return RedirectResponse(f"/reviews/{request.path_params['id']}", 303)
 
+    def resume(request: Request):
+        if not same_site(request):
+            return refuse("Use the button on the page.", 403)
+        number = request.path_params["id"]
+        if not service.paused(number):
+            return refuse("This review isn't paused.", 409)
+        service.store.resume(number)
+        return RedirectResponse(f"/reviews/{number}", 303)
+
     def accept(request: Request):
         if not same_site(request):
             return refuse("Use the button on the page.", 403)
@@ -185,6 +199,7 @@ def build(service: Service) -> Starlette:
             Route("/", home),
             Route("/reviews/{id:int}", review),
             Route("/reviews/{id:int}/retry", retry, methods=["POST"]),
+            Route("/reviews/{id:int}/continue", resume, methods=["POST"]),
             Route("/incidents/{id:int}/accept", accept, methods=["POST"]),
         ],
         # Another site's name can be made to point here, and would then pass for this page's own.

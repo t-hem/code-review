@@ -11,8 +11,8 @@ unit="$HOME/.config/systemd/user/code-review.service"
 if ! cmp -s "$app/deploy/code-review.service" "$unit"; then
     mkdir -p "$(dirname "$unit")"
     cp "$app/deploy/code-review.service" "$unit"
-    systemctl --user enable -q --no-reload code-review.service
     systemctl --user daemon-reload
+    systemctl --user enable -q --no-reload code-review.service
 fi
 systemctl --user restart code-review.service
 echo "running $(git -C "$app" rev-parse --short HEAD)"
