@@ -623,22 +623,13 @@ class Service:
             return ""
         why = "no host is set up for that"
         if self.config.gh_host:
-            change = (
-                "gh",
-                "api",
-                "-X",
-                "PATCH",
-                f"repos/{repo}",
-                "-F",
-                "delete_branch_on_merge=true",
-                "--silent",
-            )
+            change = ("gh", "api", "-X", "PATCH", f"repos/{repo}", "-F", "delete_branch_on_merge=true")
             try:
-                hygiene.on_host(self.config.gh_host, *change)
-                if self.github.deletes_branches(repo):
+                # Its answer has the new value. Reading the setting again right away can still give the old one.
+                if json.loads(hygiene.on_host(self.config.gh_host, *change)).get("delete_branch_on_merge"):
                     return "Automatic deletion of merged branches was off on GitHub. I turned it back on."
-                why = "GitHub still shows it as off"
-            except OSError as error:
+                why = "GitHub left it off"
+            except (OSError, ValueError) as error:
                 why = str(error)
         return f"Automatic deletion of merged branches is off on GitHub, and I couldn't turn it on: {why}."
 

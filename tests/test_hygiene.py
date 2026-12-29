@@ -129,19 +129,22 @@ def test_forgotten_work_is_listed_and_kept_branches_are_not(w, home):  # noqa: F
 
 
 def test_setting_is_turned_back_on(w, home, monkeypatch):  # noqa: F811
-    state, asked = [False], []
+    state, asked, answer = [False], [], [True]
     w.github.deletes_branches = lambda repo: state[0]
     assert "couldn't" in w.service._keep_deleting_branches("o/r")
     object.__setattr__(w.service.config, "gh_host", "admin")
 
     def on_host(host, *command, text=""):
         asked.append((host, command))
-        state[0] = True
+        return json.dumps({"delete_branch_on_merge": answer[0]})
 
     monkeypatch.setattr(hygiene, "on_host", on_host)
     assert "turned it back on" in w.service._keep_deleting_branches("o/r")
     assert asked[0][0] == "admin" and "repos/o/r" in asked[0][1]
-    assert w.service._keep_deleting_branches("o/r") == "" and len(asked) == 1
+    answer[0] = False
+    assert "GitHub left it off" in w.service._keep_deleting_branches("o/r")
+    state[0] = True
+    assert w.service._keep_deleting_branches("o/r") == "" and len(asked) == 2
 
 
 def test_weekly_runs_once_when_due(w, home, monkeypatch):  # noqa: F811
