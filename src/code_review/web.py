@@ -87,14 +87,14 @@ def build(service: Service) -> Starlette:
         reviews = []
         for r in query("SELECT * FROM reviews ORDER BY id DESC LIMIT 100"):
             last = service.store.current_round(r["id"])
-            if r["origin"] != "ours":
-                state = "Someone else's, not reviewed yet"
-            elif r["state"] != "open":
+            if r["state"] != "open":
                 state = tone(r["state"], r["state"].capitalize())
             elif service.paused(r["id"]):
                 state = tone("failed", "Paused after too many rounds")
             else:
                 state = tone(last["state"], WORDS[last["state"]]) if last else "Waiting"
+            if r["origin"] != "ours":
+                state += " (someone else's PR)"
             name = f'<a href="/reviews/{r["id"]}">{escape(r["repo"])} #{r["pr"]}</a>'
             reviews.append(
                 [

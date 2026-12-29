@@ -29,6 +29,7 @@ FINISHED = ("clear", "changes_requested", "failed")
 TELL_OWNER_AT = 3  # unsuccessful rounds
 PAUSE_AT = 6
 MAX_SESSIONS = 10
+EXTERNAL_AT_ONCE = 3  # of these, how many may be working on other people's code
 
 RULES = """You are the independent reviewer of a pull request. Use the code-review MCP tools: get_review_context gives
 the commit and the earlier findings that are still open, and submit_review reports your result, once per round.
@@ -96,24 +97,27 @@ class Service:
             review = self._one("SELECT * FROM reviews WHERE repo=? AND pr=?", repo, number)
         elif review["state"] != "open":
             self._run("UPDATE reviews SET state='open' WHERE id=?", review["id"])
+        if pull.get("draft"):
+            return
         if review["origin"] != OURS:
+            on = self.config.external
             next_step = (
-                "It gets a review, and nothing more" if self.config.external else "It isn't reviewed for now"
+                f"Each push gets a review, up to {self.config.external_per_day} a day for all such PRs together."
+                if on
+                else "It isn't reviewed for now."
             )
             text = (
-                f"{repo} #{number} was opened by someone else. {next_step}. It is never merged automatically."
+                f"{repo} #{number} was opened by someone else. {next_step} It is never merged automatically."
             )
             self._post(
                 project,
                 review,
-                "external",
+                "external, reviewed" if on else "external",
                 f"{text}\nhttps://github.com/{repo}/pull/{number}",
                 to_author=False,
             )
-            if not self.config.external or not self.trees.fetch_pull(repo, number, head):
+            if not on or not self.trees.fetch_pull(repo, number, head):
                 return
-        if pull.get("draft"):
-            return
         current = self.store.current_round(review["id"])
         if current and current["state"] in FINISHED and not current["reported"]:
             self._report(project, review, current)  # first, since a new push may already be here
@@ -193,7 +197,7 @@ class Service:
             if round_["attempts"] >= ATTEMPTS:
                 self._run("UPDATE rounds SET state='failed' WHERE id=? AND state='reviewing'", round_["id"])
                 return
-            if self._one("SELECT count(*) AS n FROM sessions WHERE state<>'ended'")["n"] >= MAX_SESSIONS:
+            if not self._room(review["origin"] == OURS):
                 return
             self._launch(project, review, round_, None)
         elif session["task"] is None:
@@ -212,6 +216,23 @@ class Service:
                 self._stop(session)  # the next pass starts a new reviewer
                 return
             self._asked(session, round_)
+
+    def _room(self, ours: bool) -> bool:
+        """Whether another reviewer may start. If all places are taken, one that is only waiting for a next push gives
+        up its place, and someone else's code never takes one from our own. The next push finds a new reviewer."""
+        sessions = self._all(
+            "SELECT s.*, r.origin, EXISTS(SELECT 1 FROM rounds o WHERE o.review=r.id AND o.state='reviewing') AS busy"
+            " FROM sessions s JOIN reviews r ON r.id=s.review WHERE s.state<>'ended' ORDER BY r.origin=?, s.used",
+            OURS,
+        )
+        if not ours and sum(s["busy"] and s["origin"] != OURS for s in sessions) >= EXTERNAL_AT_ONCE:
+            return False
+        if len(sessions) < MAX_SESSIONS:
+            return True
+        waiting = [s for s in sessions if not s["busy"] and (ours or s["origin"] != OURS)]
+        if waiting:
+            self._stop(waiting[0])
+        return bool(waiting)
 
     def _remind(self, session, round_) -> None:
         text = (
