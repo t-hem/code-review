@@ -44,8 +44,10 @@ class Switchboard:
         response.raise_for_status()
         return response.json()
 
-    def task(self, task: str) -> dict:
-        return self.http.get(f"/tasks/{task}").raise_for_status().json()
+    def task(self, task: str) -> dict | None:
+        """The task as it is now, or None if Switchboard doesn't know it."""
+        response = self.http.get(f"/tasks/{task}")
+        return None if response.status_code == 404 else response.raise_for_status().json()
 
     def deliver(self, task: str, session: str, content: str, key: str, mode: str = "active") -> dict:
         body = {"mode": mode, "content": content, "idempotencyKey": key}
@@ -60,4 +62,6 @@ class Switchboard:
         return self.http.get(path).raise_for_status().json()
 
     def stop(self, task: str) -> None:
-        self.http.delete(f"/sessions/{task}").raise_for_status()
+        response = self.http.delete(f"/sessions/{task}")
+        if response.status_code != 404:  # what isn't there needs no stopping
+            response.raise_for_status()

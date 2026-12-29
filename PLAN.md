@@ -133,7 +133,7 @@ configured list, or the service opened it for an agent. Everything else is **ext
 
 `guard` starts from a recorded commit per repository, then checks every new step of the default branch against the
 service's own merges. Anything else, a force push included, opens one incident with the commits and their author, and
-alerts the project's contact in #general. It closes when the change is reviewed clear or Thomas accepts it. The
+alerts the project's contact in #general. It closes when Thomas accepts it. The
 service never reverts anything.
 
 ### Findings
