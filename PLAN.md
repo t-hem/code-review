@@ -154,7 +154,8 @@ that contains an `AGENTS.md`. *Passed on 2026-12-29, all 14 checks.* The credent
 **1. One complete PR cycle in a test repository.** Open, review, blocking finding, author woken, fix, same reviewer
 resumed, finding resolved, check passes, automatic merge. Includes the state machine, outbox and restart recovery.
 *Done when:* the handoff's first three acceptance tests pass, including a push during review, duplicate events, a Relay
-outage and a killed reviewer.
+outage and a killed reviewer. *Done on 2026-12-29:* the cycle and a restart in mid-review for real, a killed reviewer
+in the Vibe trial, and the rest against fakes.
 
 **2. Pilot.** This repository, then one app. Default branch watch and incidents, agent instructions, pre-push hook,
 web UI with history, failures and retry. Idle reviewer timeout, round limit, escalation, and the restricted reviewer for

@@ -2,8 +2,8 @@
 
 Reviews every pull request of agent-developed projects, and merges the ones that pass. See [PLAN.md](PLAN.md).
 
-**Status:** milestone 1. The service reviews and merges pull requests from start to finish against fakes; the first real
-run is in a sandbox repository. No other project uses it yet.
+**Status:** milestone 1. On 2026-12-29 the service took a real pull request in a sandbox repository from a blocking
+finding through the fix to an automatic merge, across a restart in mid-review. No project uses it yet.
 
 ```sh
 uv sync
