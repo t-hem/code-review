@@ -1,5 +1,6 @@
 """One pass over every project: notice pull requests, get each new commit reviewed, report, and merge."""
 
+import json
 import logging
 import secrets
 import time
@@ -11,7 +12,7 @@ from .config import Config, Project
 from .github import GitHub, NotMergeable
 from .origin import OURS, origin
 from .outbox import Outbox
-from .report import comment, markdown, post
+from .report import comment, incident, markdown, post
 from .store import Store
 from .switchboard import Busy, Switchboard, Unknown
 
@@ -54,13 +55,13 @@ class Service:
         for review in self._all("SELECT * FROM reviews WHERE repo=? AND state='open'", project.repo):
             if review["pr"] is not None and review["pr"] not in pulls:
                 self._closed(project, review)
-        if pulls:
-            self.trees.fetch(project.repo)
+        self.trees.fetch(project.repo)
         for pull in pulls.values():
             try:
                 self._pull(project, pull)
             except Exception:
                 log.exception("%s #%s: this pass failed", project.repo, pull["number"])
+        self._guard(project)
 
     def _pull(self, project: Project, pull: dict) -> None:
         repo, number, head = project.repo, pull["number"], pull["head"]["sha"]
@@ -98,6 +99,37 @@ class Service:
             self._report(project, review, round_)
         if project.merge and self.store.may_merge(review["id"], head):
             self._merge(project, review, round_)
+
+    def _guard(self, project: Project) -> None:
+        """Notice whatever reached the base branch without us. It starts from where the branch is when first seen."""
+        tip = self.trees.tip(project.repo, project.base)
+        seen = self._one("SELECT sha FROM watched WHERE repo=?", project.repo)
+        if seen and seen["sha"] != tip:
+            steps = self.trees.steps(project.repo, seen["sha"], tip)
+            ours = {r["sha"] for r in self._all("SELECT sha FROM merges WHERE repo=?", project.repo)}
+            strange = [
+                step
+                for step in steps or []
+                if step["sha"] not in ours and not self.github.merged_by_us(project.repo, step["sha"])
+            ]
+            if steps is None or strange:
+                self._incident(project, seen["sha"], tip, strange, rewritten=steps is None)
+        self._run("INSERT OR REPLACE INTO watched VALUES(?,?)", project.repo, tip)
+
+    def _incident(self, project: Project, old: str, new: str, commits: list[dict], rewritten: bool) -> None:
+        self._run(
+            "INSERT OR IGNORE INTO incidents(repo,old,new,rewritten,commits,at) VALUES(?,?,?,?,?,?)",
+            *(project.repo, old, new, rewritten, json.dumps(commits), time.time()),
+        )
+        number = self._one(
+            "SELECT id FROM incidents WHERE repo=? AND old=? AND new=?", project.repo, old, new
+        )["id"]
+        log.warning("incident %s: %s %s changed without review", number, project.repo, project.base)
+        payload = {
+            "text": incident(number, project.repo, project.base, old, new, commits, rewritten),
+            "application": project.application,
+        }
+        self.outbox.add(f"incident {number}", "relay", payload)
 
     # -- reviewing ----------------------------------------------------------------------------
 
@@ -295,7 +327,15 @@ class Service:
     # -- commands from agents -----------------------------------------------------------------
 
     def command(self, agent: str, name: str, repo: str, rest: str) -> str:
-        """`open` or `register`, already known to come from this agent. Returns the answer for it."""
+        """`open`, `register` or `accept`, already known to come from this agent. Returns the answer for it."""
+        if name == "accept":
+            if agent != "thomas":
+                return "Only Thomas can accept a change that skipped review."
+            done = self.store.db.execute(
+                "UPDATE incidents SET state='accepted', closed=? WHERE id=? AND state='open'",
+                (time.time(), int(rest)),
+            )
+            return f"Incident {rest} is closed." if done.rowcount else f"There is no open incident {rest}."
         project = next(
             (
                 p

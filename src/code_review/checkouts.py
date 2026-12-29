@@ -54,6 +54,21 @@ class Checkouts:
     def tip(self, repo: str, branch: str) -> str:
         return self._git(self._mirror(repo), "rev-parse", f"refs/heads/{branch}").strip()
 
+    def steps(self, repo: str, old: str, new: str) -> list[dict] | None:
+        """What moved a branch from `old` to `new`, oldest first and a merge as one step. None if `old` is no longer
+        part of it, so its history was rewritten."""
+        mirror = self._mirror(repo)
+        if self._git(mirror, "rev-list", "--max-count=1", old, f"^{new}").strip():
+            return None
+        out = self._git(
+            mirror, "log", "--first-parent", "--reverse", "-z", "--format=%H%x1f%an%x1f%s", f"{old}..{new}"
+        )
+        return [
+            dict(zip(("sha", "author", "subject"), e.split("\x1f"), strict=True))
+            for e in out.split("\0")
+            if e
+        ]
+
     def overlap(self, repo: str, head: str, reviewed_base: str, base: str) -> set[str]:
         """Files the pull request touches that also changed on the base branch since it was reviewed."""
         mirror = self._mirror(repo)

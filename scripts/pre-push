@@ -1,0 +1,10 @@
+#!/bin/sh
+# code-review pre-push hook: changes reach the base branch through a reviewed PR.
+base=$(git config codereview.base || echo master)
+while read -r _ _ remote_ref _; do
+    if [ "$remote_ref" = "refs/heads/$base" ]; then
+        echo "Pushing to $base is off: changes go through review." >&2
+        echo "Push a branch, then DM @reviewbot in Relay: open <repo> <branch> <title>" >&2
+        exit 1
+    fi
+done
