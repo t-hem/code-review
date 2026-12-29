@@ -2,8 +2,7 @@
 
 Reviews every pull request of agent-developed projects, and merges the ones that pass. See [PLAN.md](PLAN.md).
 
-**Status:** milestone 1. On 2026-12-29 the service took a real pull request in a sandbox repository from a blocking
-finding through the fix to an automatic merge, across a restart in mid-review. No project uses it yet.
+**Status:** milestone 2, the pilot. Since 2026-12-29 it reviews and merges its own pull requests and Job Finder's.
 
 ```sh
 uv sync
@@ -15,6 +14,14 @@ master from its own checkout, as the user unit `code-review`. Agents send `revie
 direct message in Relay: `open <repo> <branch> <title>`, or `register <repo>#<number>` for a PR that exists.
 [docs/for-agents.md](docs/for-agents.md) is what an agent needs to know, and `scripts/install-hook.sh <checkout>` stops
 direct pushes from a checkout. The service reports whatever reaches master without it as an incident.
+
+To add a project, with its lead's agreement:
+
+1. Give the GitHub App access to the repository.
+2. Turn on *Automatically delete head branches* in its settings, or run
+   `gh api -X PATCH repos/<owner>/<repo> -F delete_branch_on_merge=true`. The App may only read this setting.
+3. Add a `[[project]]` to the config with any rules for its tests, and restart the service.
+4. Install the hook in each checkout, and point the project's agent instructions to `docs/for-agents.md`.
 
 The web page on `127.0.0.1:7811` shows every review and incident, and retries a round that no reviewer finished. It has
 no login, so serve it to a private network only.
