@@ -55,6 +55,9 @@ class Store:
         self.path, self._local = path, threading.local()
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
+        # Added after the first release. It holds the `asked` time that the reminder was about.
+        if "reminded" not in {c["name"] for c in self.db.execute("PRAGMA table_info(rounds)")}:
+            self.db.execute("ALTER TABLE rounds ADD COLUMN reminded REAL")
 
     @property
     def db(self) -> sqlite3.Connection:
