@@ -319,6 +319,7 @@ def test_an_old_commit_that_comes_back_is_reviewed_again(w):
 def test_commands(tmp_path):
     assert parse("open r fix/a Fix the thing") == ("open", "r", "fix/a Fix the thing")
     assert parse("Register o/r#12") == ("register", "o/r", "12")
+    assert parse("continue r#4") == ("continue", "r", "4")
     assert parse("accept incident 3") == ("accept", "", "3")
     assert parse("please open r x y") is None and parse("open r me:fix x") is None
 
@@ -521,3 +522,35 @@ def test_no_reminder_after_the_limit(w):
     w.store.db.execute("UPDATE rounds SET asked=asked-?", (ROUND_LIMIT + 1,))
     w.tick()
     assert not w.board.sent and w.board.launches == 2
+
+
+def fail_rounds(w, first, last):
+    w.github.add(1, "fix")
+    for number in range(first, last + 1):
+        sha = w.commit("fix", "b.txt", str(number))
+        w.tick()
+        prior = [{"id": f["id"], "disposition": "still_open", "note": "n"} for f in w.store.open_findings(1)]
+        w.store.submit(1, sha, "no", [] if prior else [BUG], prior)
+        w.tick()
+
+
+def test_many_rounds_call_the_owner_and_then_wait_for_thomas(w):
+    w.store.db.execute("INSERT INTO authors VALUES('o/r',1,'agt_1')")
+    fail_rounds(w, 1, 2)
+    assert not [k for k in w.outbox() if "stuck" in k]
+    fail_rounds(w, 3, 5)
+    stuck = [v for k, v in w.outbox().items() if "stuck" in k]
+    assert len(stuck) == 1 and not stuck[0].get("agent") and stuck[0]["application"] == "App"
+    fail_rounds(w, 6, 6)
+    paused = [v for k, v in w.outbox().items() if "paused" in k]
+    assert len(paused) == 1 and "@thomas" in paused[0]["text"]
+    w.commit("fix", "b.txt", "seven")
+    w.tick()
+    w.restart()
+    w.tick()
+    assert w.store.current_round(1)["number"] == 6
+    assert "Only Thomas" in w.service.command("agt_1", "continue", "r", "1")
+    assert "reviewed again" in w.service.command("thomas", "continue", "r", "1")
+    assert "isn't paused" in w.service.command("thomas", "continue", "r", "1")
+    w.tick()
+    assert w.store.current_round(1)["number"] == 7
