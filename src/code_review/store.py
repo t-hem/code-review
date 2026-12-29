@@ -61,6 +61,14 @@ class Store:
         # The round after which unsuccessful ones count towards the limit again.
         if "resumed" not in {c["name"] for c in self.db.execute("PRAGMA table_info(reviews)")}:
             self.db.execute("ALTER TABLE reviews ADD COLUMN resumed INTEGER NOT NULL DEFAULT 0")
+        # A full review has a branch instead of a pull request, and each of its rounds may have a focus.
+        if "branch" not in {c["name"] for c in self.db.execute("PRAGMA table_info(reviews)")}:
+            self.db.execute("ALTER TABLE reviews ADD COLUMN branch TEXT")
+        if "focus" not in {c["name"] for c in self.db.execute("PRAGMA table_info(rounds)")}:
+            self.db.execute("ALTER TABLE rounds ADD COLUMN focus TEXT")
+        self.db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS one_full_review ON reviews(repo, branch) WHERE pr IS NULL"
+        )
 
     @property
     def db(self) -> sqlite3.Connection:
@@ -93,6 +101,29 @@ class Store:
                 (review, number, sha, base, time.time()),
             )
             return number
+
+    def start_full(self, repo: str, branch: str, sha: str, focus: str = "") -> int | None:
+        """Begin a full review of a branch and return the review, or None if one is under way. A branch has one
+        lasting full review, so that each run has to say what became of the findings still open."""
+        with self._transaction():
+            row = self.db.execute(
+                "SELECT * FROM reviews WHERE repo=? AND branch=? AND pr IS NULL", (repo, branch)
+            ).fetchone()
+            if row and row["state"] == "open":
+                return None
+            if row:
+                review = row["id"]
+                self.db.execute("UPDATE reviews SET state='open' WHERE id=?", (review,))
+            else:
+                review = self.db.execute(
+                    "INSERT INTO reviews(repo,branch,origin,created) VALUES(?,?,?,?)",
+                    (repo, branch, OURS, time.time()),
+                ).lastrowid
+            self.db.execute(
+                "INSERT INTO rounds(review,number,sha,focus,created) VALUES(?,?,?,?,?)",
+                (review, self._next("rounds", review), sha, focus or None, time.time()),
+            )
+            return review
 
     def retry_failed(self, review: int) -> bool:
         """Begin a new round on the same commit, if the current one failed. Checked and done in one step, because a

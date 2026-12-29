@@ -1,9 +1,10 @@
 """The web page: reviews, their rounds and findings, and incidents. It has no login, like the other apps here, so it is
 for the tailnet only."""
 
+import asyncio
 import time
 from html import escape
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
@@ -26,6 +27,9 @@ th, .dim { color: var(--dim); font-weight: normal; }
 .finding { border: 1px solid var(--line); border-radius: 6px; padding: .2rem 1rem .8rem; margin: .8rem 0; }
 .finding p { white-space: pre-wrap; overflow-wrap: anywhere; margin: .5rem 0; }
 .bad { color: light-dark(#b3261e, #ff8a80); } .good { color: light-dark(#1b7a3d, #6fd58f); }
+.start { display: grid; gap: .6rem; max-width: 34rem; } .start label { display: grid; gap: .2rem; }
+input, select, textarea { font: inherit; padding: .3rem; box-sizing: border-box; width: 100%; }
+.start button { justify-self: start; }
 button { font: inherit; padding: .25rem .8rem; } form { display: inline; }
 """
 WORDS = {
@@ -35,6 +39,7 @@ WORDS = {
     "superseded": "Replaced by a newer commit",
     "failed": "Could not be completed",
 }
+FULL_WORDS = WORDS | {"clear": "Nothing serious found", "changes_requested": "Serious findings"}
 TONES = {"clear": "good", "merged": "good", "changes_requested": "bad", "failed": "bad"}
 
 
@@ -69,6 +74,10 @@ def button(action: str, words: str) -> str:
     return f'<form method="post" action="{action}"><button>{words}</button></form>'
 
 
+def subject(review) -> str:
+    return f"{review['repo']} " + (f"#{review['pr']}" if review["pr"] else f"{review['branch']}, full review")
+
+
 def build(service: Service) -> Starlette:
     def query(sql: str, *args):
         return service.store.db.execute(sql, args).fetchall()
@@ -87,7 +96,9 @@ def build(service: Service) -> Starlette:
         reviews = []
         for r in query("SELECT * FROM reviews ORDER BY id DESC LIMIT 100"):
             last = service.store.current_round(r["id"])
-            if r["state"] != "open":
+            if r["pr"] is None:
+                state = tone(last["state"], FULL_WORDS[last["state"]])
+            elif r["state"] != "open":
                 state = tone(r["state"], r["state"].capitalize())
             elif service.paused(r["id"]):
                 state = tone("failed", "Paused after too many rounds")
@@ -95,7 +106,7 @@ def build(service: Service) -> Starlette:
                 state = tone(last["state"], WORDS[last["state"]]) if last else "Waiting"
             if r["origin"] != "ours":
                 state += " (someone else's PR)"
-            name = f'<a href="/reviews/{r["id"]}">{escape(r["repo"])} #{r["pr"]}</a>'
+            name = f'<a href="/reviews/{r["id"]}">{escape(subject(r))}</a>'
             reviews.append(
                 [
                     name,
@@ -112,9 +123,17 @@ def build(service: Service) -> Starlette:
             body += "<h2>Changes that skipped review</h2>" + table(
                 ["", "Repository", "When", "Commits", ""], incidents, ""
             )
-        body += "<h2>Reviews</h2>" + table(
-            ["Pull request", "State", "Round", "Last activity"], reviews, "No reviews yet."
+        options = "".join(f"<option>{escape(p.repo)}</option>" for p in service.config.projects)
+        start = (
+            f'<form class="start" method="post" action="/full"><label>Project<select name="repo">{options}</select></label>'
+            '<label>Branch<input name="branch" placeholder="The default branch"></label>'
+            '<label>Look at this in particular (optional)<textarea name="focus" rows="3" maxlength="4000"></textarea></label>'
+            "<button>Start full review</button></form>"
         )
+        body += "<h2>Reviews</h2>" + table(
+            ["Review", "State", "Round", "Last activity"], reviews, "No reviews yet."
+        )
+        body += "<h2>Review a whole repository</h2>" + start
         body += "<h2>Projects</h2>" + table(["Repository", "Merging", "Reviewer"], projects, "No projects.")
         return page("Code Review", body)
 
@@ -124,9 +143,11 @@ def build(service: Service) -> Starlette:
         if not found:
             return page("Not found", '<p>There is no such review. <a href="/">All reviews</a></p>', 404)
         r, last = found[0], service.store.current_round(number)
-        title = f"{r['repo']} #{r['pr']}"
+        title, words = subject(r), WORDS if r["pr"] else FULL_WORDS
         body = f'<p><a href="/">All reviews</a></p><h1>{escape(title)}</h1>'
-        body += f'<p><a href="https://github.com/{escape(r["repo"])}/pull/{r["pr"]}">Pull request on GitHub</a></p>'
+        if r["pr"]:
+            link = f"https://github.com/{escape(r['repo'])}/pull/{r['pr']}"
+            body += f'<p><a href="{link}">Pull request on GitHub</a></p>'
         if last and last["state"] == "failed" and r["state"] == "open":
             body += "<p>No reviewer finished this round, so the PR is blocked.</p>" + button(
                 f"/reviews/{number}/retry", "Try again"
@@ -138,7 +159,7 @@ def build(service: Service) -> Starlette:
             [
                 str(x["number"]),
                 f"<code>{x['sha'][:7]}</code>",
-                tone(x["state"], WORDS[x["state"]]),
+                tone(x["state"], words[x["state"]]),
                 when(x["created"]),
             ]
             + [escape(x["summary"] or "")]
@@ -187,6 +208,17 @@ def build(service: Service) -> Starlette:
         service.store.resume(number)
         return RedirectResponse(f"/reviews/{number}", 303)
 
+    async def full(request: Request):
+        if not same_site(request):
+            return refuse("Use the button on the page.", 403)
+        if int(request.headers.get("content-length") or 0) > 50_000:
+            return refuse("That text is too long.", 413)
+        form = {k: v[0] for k, v in parse_qs((await request.body()).decode(errors="replace")).items()}
+        made = await asyncio.to_thread(
+            service.start_full, form.get("repo", ""), form.get("branch", ""), form.get("focus", "")
+        )
+        return refuse(made, 409) if isinstance(made, str) else RedirectResponse(f"/reviews/{made}", 303)
+
     def accept(request: Request):
         if not same_site(request):
             return refuse("Use the button on the page.", 403)
@@ -197,6 +229,7 @@ def build(service: Service) -> Starlette:
     return Starlette(
         routes=[
             Route("/", home),
+            Route("/full", full, methods=["POST"]),
             Route("/reviews/{id:int}", review),
             Route("/reviews/{id:int}/retry", retry, methods=["POST"]),
             Route("/reviews/{id:int}/continue", resume, methods=["POST"]),
