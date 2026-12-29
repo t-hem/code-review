@@ -42,7 +42,7 @@ def check(ok, name, detail=""):
     return ok
 
 
-def wait(what, probe, seconds=420):
+def wait(what, probe, seconds=240):
     end = time.time() + seconds
     while time.time() < end:
         value = probe()
@@ -126,24 +126,42 @@ def main():
         tasks.append(task["id"])
         return task
 
-    def result(sha, seconds=420):
+    def result(sha, seconds=240):
         def probe():
             row = store.db.execute("SELECT * FROM rounds WHERE sha=?", (sha,)).fetchone()
             return row if row["submission"] else None
 
         row = wait("a review of " + sha[:8], probe, seconds)
         if row is None:
-            print(json.dumps(board.task(tasks[-1]), indent=1)[:4000], flush=True)
+            print(json.dumps(board.task(tasks[0]), indent=1)[:4000], flush=True)
         return row
 
     def execution(task):
         return board.task(task).get("execution") or {}
 
+    def crash():
+        sha = "0" * 40  # never reviewed: the process is killed first
+        store.start_round(other, sha)
+        victim = launch("two", desk2, token2, "First run `sleep 120` in the shell. Then review the current commit.")
+        started = wait("the second reviewer", lambda: sleeping(desk2), 60)
+        pids = processes(desk2)
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        end = wait("the crash", lambda: (e := execution(victim["id"])).get("status") == "complete" and e, 60)
+        check(started and pids and end and end["reason"] == "exited", "crash: execution reports the exit", end)
+        check(not store.may_merge(other, sha), "crash: nothing is approved")
+
+    # The gate may refuse two launches at once, so the crash test starts after the first launch.
+    crashing = threading.Thread(target=crash)
     try:
         sha = commit(repo, BUGGY)
         store.start_round(review, sha)
         task = launch("one", desk, token, f"Remember this for later rounds: {word}. Now review the current commit.")
         ids = task["id"], task["sessionId"]
+        crashing.start()
         row = result(sha)
         if not check(row, "round 1: prompt arrived and submit_review reached the service"):
             return
@@ -164,10 +182,10 @@ def main():
 
         sha = commit(repo, FIXED + "\n\nLIMIT = 10\n")
         store.start_round(review, sha)
-        board.deliver(*ids, "Another push. First run `sleep 45` in the shell, then review the current commit.", f"{run}-3")
-        wait("the busy turn", lambda: sleeping(desk) or sleeping(repo), 120)
+        board.deliver(*ids, "Another push. First run `sleep 20` in the shell, then review the current commit.", f"{run}-3")
+        wait("the busy turn", lambda: sleeping(desk), 60)
         late = board.deliver(*ids, "No new commit. Just reply OK, without tools.", f"{run}-4")
-        time.sleep(5)
+        time.sleep(3)
         busy = store.db.execute("SELECT submission FROM rounds WHERE sha=?", (sha,)).fetchone()["submission"] is None
         state = board.delivery(*ids, late["id"])["state"]
         check(busy and state == "queued", "busy: a delivery waits", f"busy={busy} state={state}")
@@ -179,20 +197,9 @@ def main():
         end = wait("the stop", lambda: (e := execution(task["id"])).get("status") == "complete" and e, 60)
         check(end and end["reason"] == "requested_close", "stop: execution says so", end)
         check(wait("its processes", lambda: not processes(desk), 30), "stop: no process is left")
-
-        store.start_round(other, sha)
-        victim = launch("two", desk2, token2, "First run `sleep 120` in the shell. Then review the current commit.")
-        pids = wait("the second reviewer", lambda: processes(desk2), 60) or []
-        time.sleep(10)
-        for pid in processes(desk2):
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        end = wait("the crash", lambda: (e := execution(victim["id"])).get("status") == "complete" and e, 60)
-        check(pids and end and end["reason"] == "exited", "crash: execution reports the exit", end)
-        check(not store.may_merge(other, sha), "crash: nothing is approved")
     finally:
+        if crashing.ident:
+            crashing.join()
         for task_id in tasks:
             try:
                 board.stop(task_id)

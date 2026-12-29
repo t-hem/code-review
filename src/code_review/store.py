@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import threading
 import time
 
 from .origin import OURS
@@ -38,6 +39,7 @@ class Refused(Exception):
 class Store:
     def __init__(self, path: str):
         self.db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+        self.lock = threading.RLock()  # one connection, so one transaction at a time
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.execute("PRAGMA journal_mode=WAL")
@@ -140,7 +142,7 @@ class Store:
         return self.db.execute(f"SELECT coalesce(max(number),0)+1 FROM {table} WHERE review=?", (review,)).fetchone()[0]
 
     def _transaction(self):
-        return _Transaction(self.db)
+        return _Transaction(self.db, self.lock)
 
 
 FIELDS = ("severity", "title", "location", "evidence", "impact", "fix")
@@ -151,11 +153,19 @@ def label(number: int) -> str:
 
 
 class _Transaction:
-    def __init__(self, db: sqlite3.Connection):
-        self.db = db
+    def __init__(self, db: sqlite3.Connection, lock: threading.RLock):
+        self.db, self.lock = db, lock
 
     def __enter__(self):
-        self.db.execute("BEGIN IMMEDIATE")
+        self.lock.acquire()
+        try:
+            self.db.execute("BEGIN IMMEDIATE")
+        except BaseException:
+            self.lock.release()
+            raise
 
     def __exit__(self, kind, *_):
-        self.db.execute("ROLLBACK" if kind else "COMMIT")
+        try:
+            self.db.execute("ROLLBACK" if kind else "COMMIT")
+        finally:
+            self.lock.release()
