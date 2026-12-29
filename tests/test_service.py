@@ -93,6 +93,7 @@ class FakeBoard:
             self.tasks[found] = {
                 "key": request["idempotencyKey"],
                 "label": request["label"],
+                "prompt": request["prompt"],
                 "status": "running",
                 "end": "open",
                 "token": token,

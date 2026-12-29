@@ -17,6 +17,7 @@ from .reviewer_mcp import build
 from .service import Service
 from .store import Store
 from .switchboard import Switchboard
+from .web import build as build_web
 
 log = logging.getLogger("code_review")
 
@@ -41,6 +42,9 @@ async def main() -> None:
     service = Service(config, store, github, board, Checkouts(config.data, github.token))
     app = build(store, config.port).streamable_http_app()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=config.port, log_level="warning"))
+    web = uvicorn.Server(
+        uvicorn.Config(build_web(service), host="127.0.0.1", port=config.web_port, log_level="warning")
+    )
     relay = RelayClient(config.relay, secret("relay-token"))
 
     async def comment(key: str, payload: dict, maybe: bool) -> str:
@@ -91,7 +95,12 @@ async def main() -> None:
 
     connecting = asyncio.create_task(relay.connect(wait=True))
     listening = asyncio.create_task(listen())
-    tasks = [asyncio.create_task(work()), asyncio.create_task(server.serve()), listening]
+    tasks = [
+        asyncio.create_task(work()),
+        asyncio.create_task(server.serve()),
+        asyncio.create_task(web.serve()),
+        listening,
+    ]
     done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     for task in [*tasks, connecting]:
         task.cancel()

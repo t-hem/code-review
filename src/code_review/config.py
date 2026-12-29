@@ -14,6 +14,7 @@ class Project:
     merge: bool = True  # false pauses merging and keeps the reviews
     harness: str = "vibe"
     model: str = "glm-5-3"
+    rules: str = ""  # for the reviewer: how to run the tests, and what to leave alone
 
 
 @dataclass(frozen=True)
@@ -22,7 +23,8 @@ class Config:
     projects: list[Project]
     trusted: set[str] = field(default_factory=set)
     data: pathlib.Path = DATA
-    port: int = 7810
+    port: int = 7810  # for the reviewers
+    web_port: int = 7811
     poll: float = 20
     switchboard: str = "http://127.0.0.1:7777"
     relay: str = "http://127.0.0.1:7788"
