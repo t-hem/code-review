@@ -304,6 +304,8 @@ class Service:
             f"{project.repo} #{review['pr']} is merged into {project.base} as `{merged[:7]}`. "
             "Update your checkout, and restart what runs from it if needed. Code Review doesn't deploy."
         )
+        if left := [f"{f['id']} ({f['severity']})" for f in self.store.open_findings(review["id"])]:
+            text += f" Still open from the review, for a follow-up PR: {', '.join(left)}."
         self._post(project, review, "merged", text)
         self._finish(project, review, "merged")
 

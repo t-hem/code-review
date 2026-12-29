@@ -58,15 +58,19 @@ class Checkouts:
         """What moved a branch from `old` to `new`, oldest first and a merge as one step. None if `old` is no longer
         part of it, so its history was rewritten."""
         mirror = self._mirror(repo)
+        try:
+            self._git(mirror, "cat-file", "-e", f"{old}^{{commit}}")
+        except RuntimeError:
+            return None  # just fetched, so the branch doesn't contain it any more
         if self._git(mirror, "rev-list", "--max-count=1", old, f"^{new}").strip():
             return None
-        out = self._git(
-            mirror, "log", "--first-parent", "--reverse", "-z", "--format=%H%x1f%an%x1f%s", f"{old}..{new}"
-        )
+        # A commit can hold any byte except NUL, so nothing in it can break the fields apart.
+        fields = self._git(
+            mirror, "log", "--first-parent", "--reverse", "-z", "--format=%H%x00%an%x00%s", f"{old}..{new}"
+        ).split("\0")
         return [
-            dict(zip(("sha", "author", "subject"), e.split("\x1f"), strict=True))
-            for e in out.split("\0")
-            if e
+            {"sha": fields[i], "author": fields[i + 1], "subject": fields[i + 2]}
+            for i in range(0, len(fields) - 2, 3)
         ]
 
     def overlap(self, repo: str, head: str, reviewed_base: str, base: str) -> set[str]:
@@ -90,7 +94,15 @@ class Checkouts:
 
     def _git(self, folder: pathlib.Path, *args: str, env: dict | None = None) -> str:
         command = ["git", "-c", "core.hooksPath=/dev/null", "-C", str(folder), *args]
-        done = subprocess.run(command, check=False, capture_output=True, text=True, env=env, timeout=300)
+        done = subprocess.run(
+            command,
+            check=False,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            timeout=300,
+        )
         if done.returncode:
             raise RuntimeError(f"git {args[0]} failed: {done.stderr.strip()[:300]}")
         return done.stdout
