@@ -90,6 +90,15 @@ class GitHub:
             raise NotMergeable(response.json().get("message", "GitHub refused the merge"))
         return response.json()["sha"]
 
+    def merged_by_us(self, repo: str, sha: str) -> bool:
+        """Whether this commit is the merge of a pull request that the App itself merged."""
+        for found in self._pages(repo, f"/commits/{sha}/pulls"):
+            if found.get("merge_commit_sha") == sha:
+                pull = self.pull(repo, found["number"])
+                if pull.get("merged") and (pull.get("merged_by") or {}).get("login") == self.login():
+                    return True
+        return False
+
     def _pages(self, repo: str, path: str, field: str | None = None) -> list[dict]:
         items, page = [], 1
         joiner = "&" if "?" in path else "?"

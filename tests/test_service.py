@@ -1,5 +1,6 @@
 import asyncio
 import json
+import pathlib
 import subprocess
 from types import SimpleNamespace
 
@@ -15,6 +16,7 @@ from code_review.service import Service
 from code_review.store import Store
 from code_review.switchboard import Unknown
 
+ROOT = pathlib.Path(__file__).parent.parent
 BUG = {"severity": "high", "title": "t", "location": "a:1", "evidence": "e", "impact": "i", "fix": "f"}
 
 
@@ -28,6 +30,7 @@ def git(folder, *args):
 class FakeGitHub:
     def __init__(self, repo):
         self.repo, self.open, self.checks, self.merges = repo, {}, [], []
+        self.merged_here = set()
         self.mergeable, self.passing, self.lose_answer = True, True, False
 
     def login(self):
@@ -56,6 +59,9 @@ class FakeGitHub:
 
     def pulls(self, repo):
         return [self.pull(repo, n) for n, p in self.open.items() if p["state"] == "open"]
+
+    def merged_by_us(self, repo, sha):
+        return sha in self.merged_here
 
     def start_check(self, repo, sha):
         self.checks.append(sha)
@@ -310,6 +316,7 @@ def test_an_old_commit_that_comes_back_is_reviewed_again(w):
 def test_commands(tmp_path):
     assert parse("open r fix/a Fix the thing") == ("open", "r", "fix/a Fix the thing")
     assert parse("Register o/r#12") == ("register", "o/r", "12")
+    assert parse("accept incident 3") == ("accept", "", "3")
     assert parse("please open r x y") is None and parse("open r me:fix x") is None
 
     sent, calls, answers = [], [], ["unreachable", None, None, None]
@@ -353,3 +360,77 @@ def test_open_for_a_branch_that_has_a_pr(w):
     assert "You will hear about o/r #1" in w.service.command("agt_1", "open", "r", "fix Title")
     assert "belongs to agt_1" in w.service.command("agt_2", "open", "r", "fix Title")
     assert "GitHub refused" in w.service.command("agt_1", "open", "r", "other Title")
+
+
+def incidents(w):
+    return [json.loads(r["commits"]) for r in w.store.db.execute("SELECT commits FROM incidents ORDER BY id")]
+
+
+def test_direct_push_opens_one_incident(w):
+    w.tick()
+    assert not incidents(w)  # what was there before is the starting point
+    first = w.commit("master", "a.txt", "direct\n")
+    second = w.commit("master", "a.txt", "again\n")
+    for _ in range(2):
+        w.tick()
+        w.restart()
+    assert [[c["sha"] for c in found] for found in incidents(w)] == [[first, second]]
+    post = w.outbox()["incident 1"]
+    assert post["application"] == "App" and "agent" not in post and first[:7] in post["text"]
+    assert "Only Thomas" in w.service.command("agt_1", "accept", "", "1")
+    assert "is closed" in w.service.command("thomas", "accept", "", "1")
+    assert "no open incident" in w.service.command("thomas", "accept", "", "1")
+
+
+def test_merges_by_the_service_are_no_incident(w):
+    w.commit("one", "b.txt", "1\n")
+    w.commit("two", "c.txt", "2\n")
+    w.tick()
+    merged = []
+    for branch in ("one", "two"):
+        git(w.origin, "checkout", "-q", "master")
+        git(w.origin, "merge", "-q", "--no-ff", "-m", "m", branch)
+        merged.append(git(w.origin, "rev-parse", "HEAD"))
+    w.store.create_review("o/r", 1, "ours")
+    w.store.db.execute("INSERT INTO merges VALUES('o/r',?,1,0)", (merged[0],))
+    w.github.merged_here = {merged[1]}  # merged, but we stopped before recording it
+    w.tick()
+    assert not incidents(w)
+
+
+def test_someone_merging_a_pr_by_hand_is_an_incident(w):
+    w.commit("one", "b.txt", "1\n")
+    w.tick()
+    git(w.origin, "checkout", "-q", "master")
+    git(w.origin, "merge", "-q", "--no-ff", "-m", "by hand @here", "one")
+    w.tick()
+    assert [len(found) for found in incidents(w)] == [1] and "@here" not in w.outbox()["incident 1"]["text"]
+
+
+def test_rewritten_history_is_an_incident(w):
+    first = git(w.origin, "rev-parse", "master")
+    w.commit("master", "a.txt", "two\n")
+    w.tick()
+    git(w.origin, "reset", "-q", "--hard", first)
+    w.tick()
+    assert incidents(w) == [[]] and "rewritten" in w.outbox()["incident 1"]["text"]
+
+
+def test_hook(tmp_path, w):
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(w.origin), str(clone)], check=True)
+    git(w.origin, "checkout", "-q", "--detach")
+    install = ["sh", str(ROOT / "scripts" / "install-hook.sh"), str(clone)]
+    subprocess.run(install, check=True, capture_output=True)
+    subprocess.run(install, check=True, capture_output=True)  # again is fine
+    git(clone, "commit", "-q", "--allow-empty", "-m", "x")
+    push = ["git", "-C", str(clone), "push", "origin", "HEAD:master"]
+    refused = subprocess.run(push, check=False, capture_output=True, text=True)
+    assert refused.returncode and "reviewbot" in refused.stderr
+    git(clone, "push", "-q", "origin", "HEAD:refs/heads/topic")
+    hook = clone / ".git" / "hooks" / "pre-push"
+    hook.write_text("#!/bin/sh\n# someone else's\n")
+    assert (
+        subprocess.run(install, check=False, capture_output=True).returncode
+        and "someone else's" in hook.read_text()
+    )

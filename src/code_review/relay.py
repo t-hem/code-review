@@ -8,7 +8,8 @@ from .outbox import NotSent
 from .store import Store
 
 COMMAND = re.compile(
-    r"(open)\s+([\w./-]+)\s+([\w./-]+(?:\s+.+)?)|(register)\s+([\w./-]+?)\s*#(\d+)", re.IGNORECASE
+    r"(open)\s+([\w./-]+)\s+([\w./-]+(?:\s+.+)?)|(register)\s+([\w./-]+?)\s*#(\d+)|(accept)\s+incident()\s+(\d+)",
+    re.IGNORECASE,
 )
 HELP = (
     "Send one of these as a direct message:\n"

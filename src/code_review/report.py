@@ -52,3 +52,21 @@ def post(
     short = short if len(short) <= 600 else short[:600] + "…"
     head = " · ".join(part for part in (mention, f"{repo} #{pr}", f"Round {number}", f"`{sha[:7]}`") if part)
     return f"{head}\n{VERDICTS[verdict]}. {short}\n{next_step}\nhttps://github.com/{repo}/pull/{pr}"
+
+
+def incident(
+    number: int, repo: str, base: str, old: str, new: str, commits: list[dict], rewritten: bool
+) -> str:
+    """The Relay post about a change that reached the base branch without review."""
+    if rewritten:
+        what = f"The history of {repo} {base} was rewritten: it moved from `{old[:7]}` to `{new[:7]}`."
+    else:
+        what = f"{repo} {base} changed without review, from `{old[:7]}` to `{new[:7]}`:"
+    lines = [f"- `{c['sha'][:7]}` {quiet(c['subject'][:100])} ({quiet(c['author'])})" for c in commits[:10]]
+    if len(commits) > 10:
+        lines.append(f"- and {len(commits) - 10} more")
+    end = (
+        "Do you know who did this and why? Changes belong in a PR. Nothing was reverted. "
+        f"Thomas can close this by sending me: accept incident {number}"
+    )
+    return "\n".join([f"Incident {number}. {what}", *lines, end])
