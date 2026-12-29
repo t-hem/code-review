@@ -609,3 +609,16 @@ def test_many_rounds_call_the_owner_and_then_wait_for_thomas(w):
     assert "isn't paused" in w.service.command("thomas", "continue", "r", "1")
     w.tick()
     assert w.store.current_round(1)["number"] == 7
+
+
+def test_a_push_right_after_a_result_does_not_hide_the_result(w):
+    fail_rounds(w, 1, 5)
+    sha = w.commit("fix", "b.txt", "six")
+    w.tick()
+    prior = [{"id": f["id"], "disposition": "still_open", "note": "n"} for f in w.store.open_findings(1)]
+    w.store.submit(1, sha, "no", [], prior)
+    w.commit("fix", "b.txt", "seven")
+    w.tick()
+    assert {"o/r#1 r6", "o/r#1 paused r6"} <= set(w.outbox())
+    assert "check o/r#1 r6" in w.outbox("check")
+    assert w.store.current_round(1)["number"] == 6
