@@ -846,3 +846,15 @@ def test_a_sandboxed_reviewer_gets_its_packages_first(w, monkeypatch, error):
     w.tick()
     assert installed == [("1", "get", []), ("2", "get", [])]
     assert "no such package" in w.board.said and w.board.launches == 1
+
+
+def test_a_report_says_when_merging_is_off(w):
+    w.service.config.projects[:] = [Project("o/r", "App", merge=False)]
+    sha = w.commit("fix", "b.txt", "1")
+    w.github.add(1, "fix")
+    w.tick()
+    w.store.submit(1, sha, "ok", [], [])
+    w.tick()
+    w.tick()
+    text = w.outbox()["o/r#1 r1"]["text"]
+    assert "Merging is off" in text and "merged automatically" not in text and not w.github.merges
