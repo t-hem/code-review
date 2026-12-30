@@ -450,10 +450,14 @@ class Service:
 
     def stop_idle(self) -> None:
         for session in self._all(
-            "SELECT * FROM sessions WHERE state='active' AND used<?", time.time() - IDLE_LIMIT
+            "SELECT s.*, r.state<>'open' AS over FROM sessions s JOIN reviews r ON r.id=s.review"
+            " WHERE s.state='active' AND (s.used<? OR r.state<>'open')",
+            time.time() - IDLE_LIMIT,
         ):
             try:
                 self._stop(session)
+                if session["over"]:
+                    self.trees.remove(session["review"])
             except httpx.HTTPError as error:  # tried again on the next pass
                 log.warning("task %s could not be stopped: %s", session["task"], error)
 
@@ -575,9 +579,16 @@ class Service:
             self._finish(project, review, "closed")
 
     def _finish(self, project: Project, review, state: str) -> None:
+        """Close the review, even if its reviewer can't be stopped now. `stop_idle` keeps trying, and its files stay until
+        then."""
         session = self._session(review["id"])
-        if session:
-            self._stop(session)
+        try:
+            if session:
+                self._stop(session)
+        except httpx.HTTPError as error:
+            log.warning("task %s could not be stopped: %s", session["task"], error)
+            self._run("UPDATE reviews SET state=? WHERE id=?", state, review["id"])
+            return
         self._run("UPDATE reviews SET state=? WHERE id=?", state, review["id"])
         self.trees.remove(review["id"])
 

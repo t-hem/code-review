@@ -731,7 +731,7 @@ def test_a_reviewer_that_cannot_be_stopped_holds_up_nothing_else(w, monkeypatch)
     w.store.db.execute("UPDATE sessions SET used=0")
     w.service.stop_idle()
     monkeypatch.setattr(w.board, "stop", stop)
-    w.tick()
+    w.service.stop_idle()
     assert not w.board.running() and second
 
 
@@ -858,3 +858,23 @@ def test_a_report_says_when_merging_is_off(w):
     w.tick()
     text = w.outbox()["o/r#1 r1"]["text"]
     assert "Merging is off" in text and "merged automatically" not in text and not w.github.merges
+
+
+def test_a_closed_review_does_not_wait_for_a_reviewer_that_cannot_be_stopped(w, monkeypatch):
+    w.commit("fix", "b.txt", "1")
+    w.github.add(1, "fix")
+    w.tick()
+    stop, desk = w.board.stop, w.service.config.data / "desks" / "1"
+
+    def refuse(task):
+        raise httpx.ConnectError("away")
+
+    monkeypatch.setattr(w.board, "stop", refuse)
+    w.github.open[1]["state"] = "closed"
+    w.tick()
+    w.service.stop_idle()
+    state = "SELECT state FROM reviews WHERE id=1"
+    assert w.store.db.execute(state).fetchone()["state"] == "closed" and desk.exists()
+    monkeypatch.setattr(w.board, "stop", stop)
+    w.service.stop_idle()
+    assert not w.board.running() and not desk.exists()
