@@ -805,8 +805,10 @@ class Service:
                 else f"There is no open incident {rest}."
             )
         if name == "retain" and repo.lower() == "codespace":
-            space, days = rest.split()
-            return self._retain_codespace(space, int(days), agent)
+            space, *days = rest.split()
+            if len(days) != 1 or not days[0].isdecimal():
+                return "Say for how many days: retain codespace <name> <days>"
+            return self._retain_codespace(space, int(days[0]), agent)
         project = next(
             (
                 p

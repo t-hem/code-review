@@ -86,7 +86,7 @@ def service(github, tmp_path):
 
 
 def test_a_healthy_account_has_nothing_to_report(github):
-    github.usage = [used()]
+    github.usage = [used(), used("Actions Linux 2-core")]
     github.runs = [run(sha=str(i)) for i in range(50)]
     assert github.look() == []
 
@@ -141,6 +141,9 @@ def test_a_kept_codespace_is_left_alone_until_its_time_is_up(github, service):
     assert parse("retain codespace x-1 14") == ("retain", "codespace", "x-1 14")
     assert "won't warn" in service.command("agt_1", *parse("retain codespace x-1 14"))
     assert "no codespace" in service.command("agt_1", "retain", "codespace", "typo 14")
+    for wrong in ("retain codespace x-1", "retain codespace 14", "retain codespace x-1 soon"):
+        found = parse(wrong)
+        assert found is None or "how many days" in service.command("agt_1", *found)
     assert "1 to 90" in service.command("agt_1", "retain", "codespace", "x-1 900")
     assert not service.hour(13 * account.DAY) and len(service.hour(15 * account.DAY)) == 1
 

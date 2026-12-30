@@ -412,6 +412,15 @@ def test_commands(tmp_path):
         ask("agt_1", None)
     assert calls == [("agt_1", "register", "r", "1")] * 2 and sent == ["done"] * 2
 
+    async def broken(*_):
+        raise ValueError("a mistake of ours")
+
+    message, store = {"message_id": 5, "sender_id": "agt_1", "channel": None}, Store(str(tmp_path / "u.db"))
+    answers[:] = [None]
+    for _ in range(2):  # it ends nothing, and isn't tried again
+        asyncio.run(answer(Relay(), store, message, broken))
+    assert len(sent) == 3 and "went wrong" in sent[2]
+
 
 def test_open_for_a_branch_that_has_a_pr(w):
     w.commit("fix", "b.txt", "1")

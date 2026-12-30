@@ -14,7 +14,7 @@ from .report import quiet
 DAY = 24 * 3600
 STOPPED = {"Shutdown", "Archived", "Failed", "Unavailable"}
 GONE = {"Deleted", "Moved"}
-LARGER = re.compile(r"\d+[- ]?core|gpu|large", re.IGNORECASE)
+LARGER = re.compile(r"\b([4-9]|\d\d+)[- ]?core|gpu|large", re.IGNORECASE)  # the ordinary ones have 1 to 3
 REPEATS = 5  # runs a week that tested what another run had already tested
 
 
