@@ -37,13 +37,23 @@ def comment(report: str, key: str) -> str:
 
 
 def post(
-    mention: str, repo: str, pr: int, number: int, sha: str, verdict: str, summary: str, origin: str
+    mention: str,
+    repo: str,
+    pr: int,
+    number: int,
+    sha: str,
+    verdict: str,
+    summary: str,
+    origin: str,
+    merge: bool = True,
 ) -> str:
     """The Relay post. Only `mention` can notify anyone."""
     if origin != OURS:
         next_step = (
             "This PR is from someone else, so it is only reviewed. It won't be fixed or merged automatically."
         )
+    elif verdict == "clear" and not merge:
+        next_step = "Merging is off for this project, so it stays open."
     elif verdict == "clear":
         next_step = "It will be merged automatically once the other checks pass."
     else:

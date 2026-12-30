@@ -471,7 +471,9 @@ class Service:
             self.outbox.add(
                 f"comment {key}", "comment", {"repo": repo, "pr": pr, "body": comment(text, key), "key": key}
             )
-            said = post("", repo, pr, number, sha, round_["state"], round_["summary"], review["origin"])
+            said = post(
+                "", repo, pr, number, sha, round_["state"], round_["summary"], review["origin"], project.merge
+            )
             # A stranger's code may have shaped the report, and agents read Relay. So it stays on GitHub.
             name = f"{repo.split('/')[1]}-pr-{pr}-round-{number}.md"
             report = {"file": text, "name": name} if review["origin"] == OURS else {}
