@@ -112,7 +112,7 @@ and each review stores the author's model from Relay, ready for the later rule.
 - Uses merge commits, so each step of `master` is one merge by the service and anything else stands out.
 - After the merge the author is woken with the merge commit, because updating checkouts and restarting services stays
   with the project's agent. The service never deploys.
-- A project can be paused in the web UI, which stops merges and keeps reviews running.
+- `merge = false` for a project in the config, and a restart, stops its merges and keeps its reviews running.
 
 ### PRs from other people
 

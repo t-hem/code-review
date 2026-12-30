@@ -733,6 +733,30 @@ def test_a_reviewer_that_cannot_be_stopped_holds_up_nothing_else(w, monkeypatch)
     assert not w.board.running() and second
 
 
+def test_a_full_house_makes_room_past_a_reviewer_that_cannot_be_stopped(w, monkeypatch):
+    monkeypatch.setattr("code_review.service.MAX_SESSIONS", 2)
+    w.github.passing = False  # reviewed and waiting, but not merged
+    for number, name in enumerate(("one", "two"), 1):
+        sha = w.commit(name, f"{name}.txt", "1")
+        w.github.add(number, name)
+        w.tick()
+        w.store.submit(number, sha, "ok", [], [])
+        w.tick()
+    stop = w.board.stop
+
+    def refuse(task):
+        if task == "t0":
+            raise httpx.ConnectError("away")
+        stop(task)
+
+    monkeypatch.setattr(w.board, "stop", refuse)
+    w.commit("three", "three.txt", "1")
+    w.github.add(3, "three")
+    w.tick()
+    w.tick()
+    assert w.board.running() == ["t0", "t2"]
+
+
 def test_a_reviewer_that_never_gets_a_session_is_replaced(w):
     w.commit("fix", "b.txt", "1")
     w.github.add(1, "fix")
