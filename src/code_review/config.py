@@ -15,6 +15,7 @@ class Project:
     merge: bool = True  # false pauses merging and keeps the reviews
     harness: str = "vibe"
     model: str = "glm-5-3"
+    beside: tuple[str, ...] = ()  # local repositories that its tests expect next to it; reviewers get a clone
     rules: str = ""  # for the reviewer: how to run the tests, and what to leave alone
 
 
@@ -45,6 +46,17 @@ class Config:
 def load(path: pathlib.Path) -> Config:
     raw = tomllib.loads(path.read_text())
     projects = [Project(**p) for p in raw.pop("project", [])]
+    for project in projects:
+        names = [
+            "code",
+            *(pathlib.Path(p).name for p in project.beside),
+        ]  # the folders in the reviewer's desk
+        if len(set(names)) < len(names):
+            raise ValueError(
+                f"{project.repo}: `beside` needs folders with different names, and none named code"
+            )
+        if missing := [p for p in project.beside if not pathlib.Path(p, ".git").exists()]:
+            raise ValueError(f"{project.repo}: no git repository at {', '.join(missing)}")
     if "data" in raw:
         raw["data"] = pathlib.Path(raw["data"]).expanduser()
     return Config(

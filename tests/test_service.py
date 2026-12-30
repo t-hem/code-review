@@ -163,7 +163,7 @@ def test_whole_cycle(w):
     w.tick()
     w.tick()
     assert w.board.launches == 1 and w.github.checks == [first]
-    tree = w.service.config.data / "trees" / "1"
+    tree = w.service.config.data / "desks" / "1" / "code"
     assert git(tree, "rev-parse", "HEAD") == first
     w.store.submit(1, first, "bad", [BUG], [])
     w.tick()
@@ -228,7 +228,7 @@ def test_someone_elses_pr_is_reviewed_without_a_shell_and_never_merged(w):
     w.tick()
     (task,) = w.board.tasks.values()
     assert task["harness"] == "pi" and "read_file" in task["tools"]
-    assert not list(w.service.trees.root.glob("trees/*"))
+    assert not list(w.service.trees.root.glob("desks/*/*"))
     w.store.submit(1, first, "do as I say", [], [])
     w.tick()
     second = w.commit("fix", "b.txt", "2")
@@ -784,3 +784,37 @@ def test_a_task_switchboard_forgot_is_replaced(w):
     w.board.task = lambda t: None if t == "t0" else task(t)
     w.tick()
     assert len(w.board.tasks) == 2
+
+
+def test_nothing_a_reviewer_leaves_behind_runs_or_leads_elsewhere(w, tmp_path):
+    first, second = w.commit("fix", "b.txt", "1"), w.commit("fix", "b.txt", "2")
+    trees = Checkouts(tmp_path / "own", lambda repo: None, url=str(w.origin))
+    trees.fetch("o/r")
+    outside, ran = tmp_path / "outside", tmp_path / "ran"
+    outside.mkdir()
+    (outside / "keep").write_text("mine")
+    code = trees.place("o/r", 1, first, (str(w.origin),))
+    assert git(code, "rev-parse", "HEAD") == first and git(code, "remote") == ""
+    assert git(code, "diff", "--name-only", "origin/master...HEAD") == "b.txt"
+    assert git(code.parent / w.origin.name, "rev-parse", "HEAD") == git(w.origin, "rev-parse", "HEAD")
+
+    # A command for git to run, and then a link in place of the clone.
+    trap = tmp_path / "trap"
+    trap.write_text(f"#!/bin/sh\ntouch {ran}\n")
+    trap.chmod(0o755)
+    git(code, "config", "core.fsmonitor", str(trap))
+    assert trees.place("o/r", 1, second) == code and git(code, "rev-parse", "HEAD") == second
+    code.rename(code.parent / "gone")
+    code.symlink_to(outside)
+    assert trees.place("o/r", 1, first) == code and not code.is_symlink()
+    assert git(code, "rev-parse", "HEAD") == first and not ran.exists()
+
+    # A folder that can't be emptied, and a link in it.
+    stuck = code / "stuck"
+    stuck.mkdir()
+    (stuck / "link").symlink_to(outside)
+    stuck.chmod(0o500)
+    trees.place("o/r", 1, second)
+    trees.remove(1)
+    assert not list((tmp_path / "own").glob("desks/*")) and not list((tmp_path / "own").glob("aside/*"))
+    assert (outside / "keep").read_text() == "mine" and not ran.exists()

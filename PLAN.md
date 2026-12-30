@@ -66,7 +66,7 @@ GitHub  <-- poll PRs, publish check, comment --  Code Review  -- launch, follow 
 | `merger` | Merges approved PRs, one at a time per repository |
 | `guard` | Watches default branches, opens and closes incidents |
 | `reviewer_mcp` | `get_review_context` and `submit_review`, with a token per review |
-| `checkouts` | Bare mirror per repository and one detached worktree per review, with no push URL |
+| `checkouts` | Bare mirror per repository and a separate clone for every round of a review, with no remote. Git never runs in a clone after a reviewer had it |
 | `outbox` | Deliveries to Relay and GitHub, retried separately from inference |
 | `hygiene` | Weekly inventory, candidates, retention decisions |
 | `web` | Reviews, manual start, schedule, retained branches, failures |
