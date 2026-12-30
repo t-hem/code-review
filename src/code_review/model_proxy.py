@@ -46,6 +46,10 @@ class Refused(Exception):
         self.status = status
 
 
+class BrokeOff(Exception):
+    """The model's host stopped in the middle of an answer."""
+
+
 class VibeLogin:
     """The login of the installed Vibe, from its own code. That also renews it, under a lock that all Vibes share."""
 
@@ -200,8 +204,10 @@ class Proxy:
             client.settimeout(CLIENT_TIMEOUT)
             with client:
                 self._tunnel(client)
-        except (OSError, EOFError, http.client.HTTPException) as error:
-            self.say(f"connection ended early ({type(error).__name__})")
+        except BrokeOff as error:
+            self.say(f"the model's answer broke off ({error})")
+        except (OSError, EOFError):
+            pass  # the reviewer's side hung up, which Vibe does all the time
         except Exception as error:  # noqa: BLE001 - its text could hold what must not be logged
             self.say(f"failed ({type(error).__name__})")
         finally:
@@ -240,8 +246,12 @@ class Proxy:
         for again in (True, False):
             upstream = self.connect()
             try:
-                upstream.request("POST", PATH, body, {**kept, **login.headers})
-                answer = upstream.getresponse()
+                try:
+                    upstream.request("POST", PATH, body, {**kept, **login.headers})
+                    answer = upstream.getresponse()
+                except (OSError, http.client.HTTPException) as error:
+                    why = f"the model's host doesn't answer ({type(error).__name__})"
+                    raise Refused(why, "502 Bad Gateway") from None
                 if answer.status == 401 and again:
                     login = self.login.renew(login)
                     continue
@@ -277,10 +287,16 @@ class Proxy:
         inner.sendall(
             "\r\n".join([*head, "Transfer-Encoding: chunked", "Connection: close", "", ""]).encode("latin1")
         )
-        while piece := answer.read1(65536):
+        while True:
+            try:
+                piece = answer.read1(65536)
+            except (OSError, http.client.HTTPException) as error:
+                raise BrokeOff(type(error).__name__) from None
+            if not piece:
+                break
             inner.sendall(b"%x\r\n%s\r\n" % (len(piece), piece))
         if answer.length:  # read1 doesn't say that the host stopped early
-            raise http.client.IncompleteRead(b"", answer.length)
+            raise BrokeOff("too short")
         inner.sendall(b"0\r\n\r\n")
 
 

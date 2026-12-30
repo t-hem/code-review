@@ -4,6 +4,7 @@ import json
 import socket
 import ssl
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -149,6 +150,21 @@ def test_refuses_other_requests(world, asked):
 def test_an_answer_that_breaks_off_is_not_taken_for_a_whole_one(world):
     with pytest.raises((http.client.IncompleteRead, OSError)):
         ask(world, body={"model": "glm", "text": "cut"})
+    for _ in range(100):
+        if world.said:
+            break
+        time.sleep(0.01)
+    assert "broke off" in world.said[0]
+
+
+def test_a_host_that_is_away_gives_a_clear_answer(world):
+    world.proxy.connect = lambda: http.client.HTTPConnection("127.0.0.1", 9, timeout=1)
+    assert ask(world)[0] == 502 and "doesn't answer" in world.said[0]
+
+
+def test_a_reviewer_that_hangs_up_is_no_news(world):
+    connect(world)[0].close()
+    assert ask(world)[0] == 200 and not world.said
 
 
 def test_what_was_checked_is_what_goes_out(world):
