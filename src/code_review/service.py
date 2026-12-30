@@ -304,9 +304,15 @@ class Service:
         if len(sessions) < MAX_SESSIONS:
             return True
         waiting = [s for s in sessions if not s["busy"] and (ours or s["origin"] != OURS)]
-        if waiting:
-            self._stop(waiting[0])
-        return bool(waiting)
+        for session in waiting:
+            try:
+                self._stop(session)
+                return True
+            except (
+                httpx.HTTPError
+            ) as error:  # one that can't be stopped keeps its place, and the next gives up its own
+                log.warning("task %s could not be stopped: %s", session["task"], error)
+        return False
 
     def _remind(self, session, round_) -> None:
         text = (
