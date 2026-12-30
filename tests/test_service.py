@@ -822,13 +822,14 @@ def test_nothing_a_reviewer_leaves_behind_runs_or_leads_elsewhere(w, tmp_path):
     assert (outside / "keep").read_text() == "mine" and not ran.exists()
 
 
-def test_a_sandboxed_reviewer_gets_its_packages_first(w, monkeypatch):
+@pytest.mark.parametrize("error", [packages.Failed, FileNotFoundError])
+def test_a_sandboxed_reviewer_gets_its_packages_first(w, monkeypatch, error):
     installed = []
 
     def install(desk, command, tools):
         installed.append(((desk / "code" / "b.txt").read_text(), command, tools))
         if len(installed) == 2:
-            raise packages.Failed("no such package")
+            raise error("no such package")
 
     monkeypatch.setattr(packages, "install", install)
     w.service.config.projects[:] = [Project("o/r", "App", sandbox="box", install="get")]

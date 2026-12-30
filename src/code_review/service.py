@@ -339,7 +339,7 @@ class Service:
         if project.install:
             try:
                 packages.install(tree.parent, project.install, self.config.tools)
-            except packages.Failed as error:
+            except (packages.Failed, OSError) as error:
                 log.info("%s %s: %s", project.repo, review["pr"] or review["branch"], error)
                 return tree, (
                     "\n\nInstalling the packages failed, so tests may not run. Find out whether the change causes it. The "
