@@ -13,6 +13,7 @@ repo = "owner/name"
 application = "Name"  # as in Relay
 base = "master"
 merge = true          # false pauses merging and keeps the reviews
+beside = []            # local repositories its tests expect next to it; each reviewer gets a clone of them
 rules = """
 Tests: `make test`. Never touch the live database or call the running service.
 """

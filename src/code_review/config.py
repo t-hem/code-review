@@ -15,6 +15,7 @@ class Project:
     merge: bool = True  # false pauses merging and keeps the reviews
     harness: str = "vibe"
     model: str = "glm-5-3"
+    beside: tuple[str, ...] = ()  # local repositories that its tests expect next to it; reviewers get a clone
     rules: str = ""  # for the reviewer: how to run the tests, and what to leave alone
 
 

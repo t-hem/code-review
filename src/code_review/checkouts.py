@@ -1,10 +1,15 @@
-"""A bare mirror per repository, and one worktree per review for the reviewer to read."""
+"""A bare mirror per repository, and a clone of its own for every reviewer."""
 
 import base64
+import logging
 import os
 import pathlib
+import shutil
 import subprocess
+import tempfile
 import threading
+
+log = logging.getLogger(__name__)
 
 READ_LIMIT = 5_000_000  # bytes
 
@@ -56,22 +61,55 @@ class Checkouts:
             env=env,
         )
 
-    def place(self, repo: str, review: int, sha: str) -> pathlib.Path:
-        """The review's worktree, set to exactly this commit."""
-        tree = self.root / "trees" / str(review)
-        if tree.exists():
-            self._git(tree, "checkout", "-q", "--force", "--detach", sha)
-            self._git(tree, "clean", "-qfdx")
-        else:
-            tree.parent.mkdir(parents=True, exist_ok=True)
-            self._git(self._mirror(repo), "worktree", "add", "-q", "--force", "--detach", str(tree), sha)
-        return tree
+    def place(self, repo: str, review: int, sha: str, beside: tuple[str, ...] = ()) -> pathlib.Path:
+        """A new clone at exactly this commit, in the reviewer's folder. `beside` names local repositories whose
+        committed state the project needs next to it.
+
+        The reviewer can change everything in that folder, git's own files included, and git runs what such files say.
+        So git never runs in there from here: every clone is made elsewhere and moved in, and the old one moved out."""
+        made = self._aside(review)
+        self._clone(self._mirror(repo), made / "code", sha)
+        for path in beside:
+            source = pathlib.Path(path)
+            self._clone(source, made / source.name, self._git(source, "rev-parse", "HEAD").strip())
+        desk, old = self.desk(review), self._aside(review)
+        for new in made.iterdir():
+            if os.path.lexists(desk / new.name):
+                os.rename(desk / new.name, old / new.name)
+            os.rename(new, desk / new.name)
+        made.rmdir()
+        shutil.rmtree(old, ignore_errors=True)  # what is left goes when the review ends
+        return desk / "code"
+
+    def _clone(self, source: pathlib.Path, target: pathlib.Path, sha: str) -> None:
+        """A copy that shares no files with its source and has no remote."""
+        target.mkdir()
+        self._git(target, "init", "-q", "--template=")
+        self._git(target, "fetch", "-q", "--no-tags", str(source), sha, "+refs/heads/*:refs/remotes/origin/*")
+        self._git(target, "checkout", "-q", "--detach", sha)
+
+    def _aside(self, review: int) -> pathlib.Path:
+        """A new empty folder that no reviewer sees."""
+        folder = self.root / "aside" / str(review)
+        folder.mkdir(parents=True, exist_ok=True)
+        return pathlib.Path(tempfile.mkdtemp(dir=folder))
 
     def desk(self, review: int) -> pathlib.Path:
-        """An empty folder to start the reviewer in, so that it loads nothing from the code under review."""
+        """The reviewer's own folder. It starts there and not in the code, so that it loads nothing from it."""
         desk = self.root / "desks" / str(review)
         desk.mkdir(parents=True, exist_ok=True)
         return desk
+
+    def remove(self, review: int) -> None:
+        """Delete all of a review's files. Its reviewer must have been stopped."""
+        for folder in (self.root / "desks" / str(review), self.root / "aside" / str(review)):
+            for path, inner, _ in os.walk(folder):
+                for name in inner:  # some tools leave folders that can't be emptied
+                    if not os.path.islink(os.path.join(path, name)):
+                        os.chmod(os.path.join(path, name), 0o700)
+            shutil.rmtree(folder, ignore_errors=True)
+            if folder.exists():
+                log.warning("%s could not be deleted", folder)
 
     def branches(self, repo: str, base: str, kept: list[tuple[str, str]]) -> list[dict]:
         """The branches on GitHub. `kept` holds pairs of name and commit; a branch is kept while it contains that
@@ -177,11 +215,6 @@ class Checkouts:
         if process.returncode not in fine:
             raise RuntimeError(f"git {args[0]} found nothing")
         return out.decode(errors="replace")
-
-    def remove(self, repo: str, review: int) -> None:
-        tree = self.root / "trees" / str(review)
-        if tree.exists():
-            self._git(self._mirror(repo), "worktree", "remove", "--force", str(tree))
 
     def _names(self, mirror: pathlib.Path, old: str, new: str) -> set[str]:
         return set(self._git(mirror, "diff", "--name-only", "--no-renames", "-z", old, new).split("\0")) - {

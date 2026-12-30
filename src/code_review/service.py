@@ -279,8 +279,8 @@ class Service:
         elif session["session"] and not round_["asked"]:
             where = ""
             if review["origin"] == OURS:
-                self.trees.place(project.repo, review["id"], round_["sha"])
-                where = ", checked out in the same folder"
+                tree = self.trees.place(project.repo, review["id"], round_["sha"], project.beside)
+                where = f", in a new clone at {tree}"
             text = (
                 f"Round {round_['number']}: the pull request is now at {round_['sha']}{where}. "
                 f"{project.base} is at {round_['base']}. Call get_review_context, review it as before, and submit_review."
@@ -322,7 +322,7 @@ class Service:
 
     def _launch(self, project: Project, review, round_, session) -> None:
         if review["origin"] == OURS:
-            tree = self.trees.place(project.repo, review["id"], round_["sha"])
+            tree = self.trees.place(project.repo, review["id"], round_["sha"], project.beside)
             rules = RULES if review["pr"] else FULL_RULES
             prompt = rules.format(tree=tree, base=round_["base"])
             if project.rules:
@@ -534,7 +534,7 @@ class Service:
         if session:
             self._stop(session)
         self._run("UPDATE reviews SET state=? WHERE id=?", state, review["id"])
-        self.trees.remove(project.repo, review["id"])
+        self.trees.remove(review["id"])
 
     # -- every week ---------------------------------------------------------------------------
 
