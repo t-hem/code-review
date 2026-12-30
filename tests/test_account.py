@@ -91,6 +91,19 @@ def test_a_healthy_account_has_nothing_to_report(github):
     assert github.look() == []
 
 
+def test_codespaces_use_without_a_codespace_is_reported(github):
+    github.usage = [used("Codespaces storage") | {"product": "codespaces", "unitType": "GigabyteMonths"}]
+    (line,) = github.look()
+    assert "app today, but lists no codespace" in line
+    github.usage[0]["date"] = "2020-01-01T00:00:00Z"
+    assert github.look() == []
+    github.usage[0]["date"], github.spaces = TODAY, [space()]
+    assert github.look(kept={"odd-name"}) == []
+    github.broken = {"/user/codespaces": 403}
+    (line,) = github.look()
+    assert "Codespaces could not be checked" in line
+
+
 def test_the_weekly_report(github):
     github.spaces = [
         space("a", "Shutdown", has_uncommitted_changes=True),
