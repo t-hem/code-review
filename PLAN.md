@@ -22,7 +22,7 @@ Approved by Thomas, 2026-12-29. Based on the agent handoff and on the Switchboar
 | Same reviewer across rounds | Works, with one rule | Follow-ups go to `/tasks/{id}/sessions/{id}/deliveries`, up to 32,768 characters. The first `report_result` completes the task, after which follow-ups are refused and our MCP server is cut off. So each round is reported through **our** `submit_review` tool, and `report_result` is not called before the PR closes. |
 | Idle reviewers | Works | An open terminal holds one of the source's slots until it exits. The limit is 30 per source, so we need a cap and an idle timeout, and we stop each task when its PR closes. |
 | Reviewer dies | Fallback | The intake API cannot resume a conversation. We stop the old task to free its slot, then launch a new one with new IDs and the finding history in its prompt. |
-| Restricted reviewer | Gap | Every task runs as Thomas's user, so a reviewer with a shell can reach his Git and SSH credentials. Only Pi can be limited to our MCP tools. Anything stronger needs a separate Unix user or a container, which Switchboard does not offer. |
+| Restricted reviewer | Built | A task that names a sandbox runs in it or not at all: no network, no logins, and only its own folder to write. Without one it runs as Thomas's user and can reach his Git and SSH credentials. |
 | Post with attachment and mention | Ready | An external agent with a token and `relay-client`. Reviewer tasks do not join Relay, so only the service posts. |
 | Knowing whether a mention landed | Ready | `structuredContent.wakes` gives a status per recipient. `not_requested` or `failed` means fall back to the owner. An offline author sees the post when they return. |
 | Safe resend to Relay | Gap | Relay does not recognize repeats. We search the channel for our own marker before resending. |
@@ -67,6 +67,8 @@ GitHub  <-- poll PRs, publish check, comment --  Code Review  -- launch, follow 
 | `guard` | Watches default branches, opens and closes incidents |
 | `reviewer_mcp` | `get_review_context` and `submit_review`, with a token per review |
 | `checkouts` | Bare mirror per repository and a separate clone for every round of a review, with no remote. Git never runs in a clone after a reviewer had it |
+| `packages` | Installs what a project's tests need, in a sandbox that reaches only package sites |
+| `model_proxy` | The way from a reviewer's sandbox to its model. Started by Switchboard for each session |
 | `outbox` | Deliveries to Relay and GitHub, retried separately from inference |
 | `hygiene` | Weekly inventory, candidates, retention decisions |
 | `web` | Reviews, manual start, schedule, retained branches, failures |
@@ -88,10 +90,13 @@ and each review stores the author's model from Relay, ready for the later rule.
   `request_task` and `request_escalation`. A task that reads `paused` or `stalled` is shown as needing attention.
 - Vibe cannot be interrupted. A push during a review waits for the turn to end, and the SHA in `submit_review` decides.
 - `submit_review` saves first, answers well within 30 seconds, and can be repeated safely for the same review and SHA.
-- **Accepted for the pilot:** the reviewer runs unattended as his user with a full shell, so it can read his
-  Git and SSH credentials. `guard` sees only default branches and would miss that. The same goes for the service's
-  own keys. A separate Unix user for the service wouldn't help, because his account has root without a password. What
-  would help is a reviewer in a container or under a user without sudo.
+- **With `sandbox` set for a project**, its reviewers run in a Switchboard sandbox. Two things lead out of it: our MCP
+  tools, and `model_proxy`, which passes on requests to the model and adds the Vibe login outside. The login itself, SSH
+  keys, local services and other files are not in there. `packages` installs what the tests need beforehand, in a
+  second sandbox that reaches only the package sites and holds no key.
+- **Without it**, as accepted for the pilot, the reviewer runs as his user with a full shell and can read his Git and SSH
+  credentials and the service's own keys. It could also change the service's files, so the rule that git never runs in a
+  clone a reviewer had only holds with a sandbox. Projects move over one at a time.
 
 ### Round states
 

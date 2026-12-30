@@ -7,6 +7,7 @@ external = false  # true reviews other people's PRs with a reviewer that has no 
 # hosts = ["machine", "other"]  # SSH names of the machines whose clones are checked, this one included
 # gh_host = "machine"  # where `gh` may change repository settings
 # web_hosts = ["127.0.0.1", "localhost", "machine.tailnet.ts.net"]  # names the web page answers to
+# tools = ["/home/you/.local/bin/uv", "/home/you/.local/share/uv/python"]  # what `install` commands may use
 
 [[project]]
 repo = "owner/name"
@@ -14,6 +15,8 @@ application = "Name"  # as in Relay
 base = "master"
 merge = true          # false pauses merging and keeps the reviews
 beside = []            # local repositories its tests expect next to it; each reviewer gets a clone of them
+sandbox = ""           # a sandbox in Switchboard's host.json. Without one, reviewers run as you.
+install = ""           # such as "uv sync --locked": gets the packages, since the sandbox has no network
 rules = """
 Tests: `make test`. Never touch the live database or call the running service.
 """

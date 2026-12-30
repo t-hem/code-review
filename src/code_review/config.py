@@ -13,6 +13,8 @@ class Project:
     base: str = "master"
     full_weekly: bool = True  # review the whole repository every week, if it changed
     merge: bool = True  # false pauses merging and keeps the reviews
+    sandbox: str = ""  # the Switchboard sandbox its reviewers run in. Without one they run as you.
+    install: str = ""  # run in the new clone before each round, in a sandbox that reaches only package sites
     harness: str = "vibe"
     model: str = "glm-5-3"
     beside: tuple[str, ...] = ()  # local repositories that its tests expect next to it; reviewers get a clone
@@ -38,6 +40,7 @@ class Config:
     idle_days: int = 14
     hosts: list[str] = field(default_factory=list)  # by SSH name; the check looks for clones there
     gh_host: str = ""  # where `gh` is logged in as someone who may change repository settings
+    tools: list[str] = field(default_factory=list)  # programs that `install` commands need, such as uv
     switchboard: str = "http://127.0.0.1:7777"
     relay: str = "http://127.0.0.1:7788"
     channel: str = "#general"
