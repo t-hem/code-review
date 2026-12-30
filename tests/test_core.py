@@ -3,6 +3,7 @@ import sqlite3
 import httpx
 import pytest
 
+from code_review.config import load
 from code_review.origin import EXTERNAL, OURS, origin
 from code_review.store import Refused, Store
 from code_review.switchboard import Busy, Switchboard, Unknown
@@ -118,3 +119,21 @@ def test_switchboard_task_that_is_gone():
     for call in (broken.task, broken.stop):
         with pytest.raises(httpx.HTTPStatusError):
             call("t")
+
+
+def test_repositories_beside_the_code_are_checked_at_the_start(tmp_path):
+    for name in ("a/lib", "b/lib", "c/code"):
+        (tmp_path / name / ".git").mkdir(parents=True)
+
+    def start(*beside):
+        paths = [str(tmp_path / b) for b in beside]
+        config = tmp_path / "config.toml"
+        config.write_text(f'app_id = 1\n[[project]]\nrepo = "o/r"\napplication = "R"\nbeside = {paths}\n')
+        return load(config)
+
+    assert start("a/lib").projects[0].beside
+    for wrong in (("a/lib", "b/lib"), ("c/code",)):
+        with pytest.raises(ValueError, match="different names"):
+            start(*wrong)
+    with pytest.raises(ValueError, match="no git repository"):
+        start("d")

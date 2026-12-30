@@ -89,7 +89,7 @@ class Checkouts:
         self._git(target, "checkout", "-q", "--detach", sha)
 
     def _aside(self, review: int) -> pathlib.Path:
-        """A new empty folder that no reviewer sees."""
+        """A new empty folder that no reviewer is given. Only the sandbox keeps one from looking for it."""
         folder = self.root / "aside" / str(review)
         folder.mkdir(parents=True, exist_ok=True)
         return pathlib.Path(tempfile.mkdtemp(dir=folder))
@@ -225,7 +225,8 @@ class Checkouts:
         return self.root / "mirrors" / (repo.replace("/", "__") + ".git")
 
     def _git(self, folder: pathlib.Path, *args: str, env: dict | None = None) -> str:
-        command = ["git", "-c", "core.hooksPath=/dev/null", "-C", str(folder), *args]
+        safe = ["-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never"]
+        command = ["git", *safe, "-C", str(folder), *args]
         done = subprocess.run(
             command,
             check=False,
