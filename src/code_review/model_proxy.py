@@ -8,12 +8,13 @@ It needs Vibe's own Python for the login, and -I, so that no file beside this on
     ~/.local/share/uv/tools/mistral-vibe/bin/python3 -I model_proxy.py PRIVATE SHARED --model zai-glm-5-3
 
 PRIVATE holds the certificate's key and must never be visible in the sandbox. SHARED gets `proxy.sock` and `ca.pem`,
-which is this machine's list of authorities plus the one made for this run (for SSL_CERT_FILE), and can be read-only
+which is this machine's list of authorities plus the one made for this run (for SSL_CERT_FILE), and must be read-only
 there. It prints `ready` once it listens and the login works. If it can't start, it prints one line on why and exits 1.
 """
 
 import argparse
 import asyncio
+import contextlib
 import datetime
 import http.client
 import json
@@ -31,8 +32,9 @@ PASSED = {"accept", "accept-encoding", "content-type", "user-agent", "x-affinity
 DROPPED = {"connection", "content-length", "keep-alive", "set-cookie", "transfer-encoding"}  # from the answer
 HEAD_LIMIT = 65536
 BODY_LIMIT = 32 * 1024 * 1024
-AT_ONCE = 8
-CLIENT_TIMEOUT = 60
+AT_ONCE = 32
+CLIENT_TIMEOUT = 60  # without a sign of life
+ASKING_TIMEOUT = 60  # for a whole request to arrive, however slowly it trickles in
 MODEL_TIMEOUT = 600  # between two pieces of an answer; a model can think for a while before the first
 
 
@@ -202,8 +204,15 @@ class Proxy:
     def _one(self, client: socket.socket) -> None:
         try:
             client.settimeout(CLIENT_TIMEOUT)
-            with client:
-                self._tunnel(client)
+            # The deadline works on a copy of the socket, since the TLS that follows takes over the first one.
+            with client, client.dup() as same:
+                late = threading.Timer(ASKING_TIMEOUT, self._hang_up, args=(same,))
+                late.daemon = True
+                late.start()
+                try:
+                    self._tunnel(client, late)
+                finally:
+                    late.cancel()
         except BrokeOff as error:
             self.say(f"the model's answer broke off ({error})")
         except (OSError, EOFError):
@@ -213,11 +222,16 @@ class Proxy:
         finally:
             self.places.release()
 
+    @staticmethod
+    def _hang_up(client: socket.socket) -> None:
+        with contextlib.suppress(OSError):
+            client.shutdown(socket.SHUT_RDWR)
+
     def _refuse(self, client, error: Refused) -> None:
         self.say(f"refused: {error}")
         client.sendall(f"HTTP/1.1 {error.status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode())
 
-    def _tunnel(self, client: socket.socket) -> None:
+    def _tunnel(self, client: socket.socket, late: threading.Timer) -> None:
         # Unbuffered, so that nothing of the TLS that follows is read here.
         with client.makefile("rb", buffering=0) as stream:
             try:
@@ -229,19 +243,23 @@ class Proxy:
         client.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
         with self.context.wrap_socket(client, server_side=True) as inner, inner.makefile("rb") as stream:
             try:
-                self._forward(inner, stream)
+                self._forward(inner, stream, late)
             except Refused as error:
                 self._refuse(inner, error)
             except NoLogin as error:
                 self._refuse(inner, Refused(str(error), "502 Bad Gateway"))
             inner.unwrap()
 
-    def _forward(self, inner, stream) -> None:
+    def _forward(self, inner, stream, late) -> None:
         line, headers = read_head(stream)
         if line.split(" ")[:2] != ["POST", PATH]:
             raise Refused(ascii(line.split("?")[0][:120]))
-        body = self._checked(read_body(stream, headers))
+        body = read_body(stream, headers)
+        late.cancel()
+        body = self._checked(body)
         kept = {name: value for name, value in headers.items() if name in PASSED}
+        if not all(value.isprintable() for value in kept.values()):
+            raise Refused("a header with control characters")
         login = self.login.get()
         for again in (True, False):
             upstream = self.connect()

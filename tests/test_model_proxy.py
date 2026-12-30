@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from code_review.model_proxy import HOST, PATH, NoLogin, Proxy, certificate, listen
+from code_review.model_proxy import AT_ONCE, HOST, PATH, NoLogin, Proxy, certificate, listen
 
 
 class Login:
@@ -214,3 +214,44 @@ def test_the_authority_is_good_for_the_model_host_only(world):
     context = ssl.create_default_context(cafile=str(world.shared / "ca.pem"))
     with pytest.raises(ssl.SSLCertVerificationError):
         context.wrap_socket(raw, server_hostname="github.com")
+
+
+def test_connections_that_trickle_do_not_keep_others_out(world, monkeypatch):
+    monkeypatch.setattr("code_review.model_proxy.ASKING_TIMEOUT", 0.3)
+    stop, held = threading.Event(), []
+
+    def trickle():
+        raw = socket.socket(socket.AF_UNIX)
+        raw.connect(str(world.shared / "proxy.sock"))
+        held.append(raw)
+        while not stop.wait(0.05):
+            try:
+                raw.sendall(b"C")
+            except OSError:
+                return
+
+    threads = [threading.Thread(target=trickle, daemon=True) for _ in range(AT_ONCE)]
+    for thread in threads:
+        thread.start()
+    while len(held) < AT_ONCE:
+        time.sleep(0.01)
+    assert ask(world)[0] == 200
+    stop.set()
+
+
+def test_a_slow_answer_is_not_cut_off(world, monkeypatch):
+    monkeypatch.setattr("code_review.model_proxy.ASKING_TIMEOUT", 0.2)
+    world.gate.clear()
+    answer = ask(world, stream=True)
+    time.sleep(0.4)
+    world.gate.set()
+    assert answer.read() == b"data: one\n\ndata: two\n\n"
+
+
+def test_no_control_characters_go_to_the_host(world):
+    raw, _ = connect(world)
+    context = ssl.create_default_context(cafile=str(world.shared / "ca.pem"))
+    with context.wrap_socket(raw, server_hostname=HOST) as inner:
+        head = f"POST {PATH} HTTP/1.1\r\nUser-Agent: a\r b\r\nContent-Length: 15\r\n\r\n"
+        inner.sendall(head.encode() + b'{"model":"glm"}')
+        assert inner.recv(100).startswith(b"HTTP/1.1 403") and not world.got
