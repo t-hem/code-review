@@ -16,5 +16,8 @@ whole problem instead of pushing small attempts.
 When a PR has merged, delete your local branch with `git branch -d`. The weekly check asks about branches left idle for
 two weeks. To keep one on purpose, send `retain <repo> <branch>`.
 
+A running codespace is reported within the hour and a stopped one every week. To keep one, send
+`retain codespace <name> <days>`, up to 90 days.
+
 If `master` conflicts with your branch, merge it into the branch and push. Smaller PRs are reviewed faster and conflict
 less. A change that reaches `master` another way is reported as an incident to the project's contact.

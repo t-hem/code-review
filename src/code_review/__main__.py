@@ -10,6 +10,7 @@ import httpx
 import uvicorn
 from relay_client import RelayClient
 
+from .account import Account
 from .checkouts import Checkouts
 from .config import HOME, load
 from .github import GitHub
@@ -74,7 +75,9 @@ async def main() -> None:
     github = GitHub(config.app_id, secret("github-app.pem"))
     board = Switchboard(config.switchboard, secret("intake-key"))
     trees = Checkouts(config.data, github.token)
-    service = Service(config, store, github, board, trees)
+    # A token that can only read the account. Without one, its codespaces and billing aren't checked.
+    person = Account(secret("account-token")) if (HOME / "account-token").exists() else None
+    service = Service(config, store, github, board, trees, person)
     server = Server(build_app(store, config.port, trees), config.port)
     web = Server(build_web(service), config.web_port, lifespan="off")
     relay = RelayClient(config.relay, secret("relay-token"))
@@ -129,6 +132,10 @@ async def main() -> None:
         """Beside `work`, since a host that doesn't answer must not hold up the reviews."""
         while True:
             await asyncio.sleep(5)
+            try:
+                await asyncio.to_thread(service.watch_account)
+            except Exception:
+                log.exception("the hourly check of the GitHub account failed")
             try:
                 await asyncio.to_thread(service.weekly)
             except Exception:

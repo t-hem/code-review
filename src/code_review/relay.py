@@ -1,5 +1,6 @@
 """Relay: posting once, also when an answer got lost, and the commands agents send."""
 
+import logging
 import re
 
 from relay_client import RelayClient, RelayError, RelayUnavailable, ToolResult
@@ -7,8 +8,11 @@ from relay_client import RelayClient, RelayError, RelayUnavailable, ToolResult
 from .outbox import NotSent
 from .store import Store
 
+log = logging.getLogger("code_review")
+
 COMMAND = re.compile(
     r"(open)\s+([\w./-]+)\s+([\w./-]+(?:\s+.+)?)|(register)\s+([\w./-]+?)\s*#(\d+)|(accept)\s+incident()\s+(\d+)"
+    r"|(retain)\s+(codespace)\s+([\w.-]+\s+\d+)"
     r"|(continue)\s+([\w./-]+?)\s*#(\d+)|(retain)\s+([\w./-]+)\s+([\w./-]+)",
     re.IGNORECASE,
 )
@@ -16,7 +20,8 @@ HELP = (
     "Send one of these as a direct message:\n"
     "open <repo> <branch> <title>   opens a PR for a branch you pushed\n"
     "register <repo>#<number>   tells me a PR is yours\n"
-    "retain <repo> <branch>   keeps an old branch out of the weekly check"
+    "retain <repo> <branch>   keeps an old branch out of the weekly check\n"
+    "retain codespace <name> <days>   stops the warnings about a codespace for that long"
 )
 
 
@@ -103,7 +108,13 @@ async def answer(relay: RelayClient, store: Store, message: dict, command) -> No
         return
     lines = [line[2:] for line in read.splitlines() if line.startswith("> ")]
     asked = next((found for line in lines if (found := parse(line))), None)
-    said = await command(sender, *asked) if asked else HELP
+    try:
+        said = await command(sender, *asked) if asked else HELP
+    except (
+        Exception
+    ):  # Relay would send the same message again after a restart, so it must not end the service
+        log.exception("message %s could not be carried out", number)
+        said = "That went wrong on my side. It's in my log."
     sent = await relay.call_tool("send_dm", {"recipient_id": sender, "message": said, "reply_to": number})
     if sent.failure not in ("refused", "unreachable"):
         store.db.execute("INSERT OR IGNORE INTO answered VALUES(?)", (number,))

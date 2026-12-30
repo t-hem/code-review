@@ -5,6 +5,10 @@ external = false  # true reviews other people's PRs with a reviewer that has no 
 # weekly = "Sun 22:00"  # full reviews of what changed, and the check for forgotten work. "" turns both off.
 # idle_days = 14
 # hosts = ["machine", "other"]  # SSH names of the machines whose clones are checked, this one included
+# With a file account-token (a fine-grained GitHub token that can only read: Actions, Codespaces, and Plan) the service
+# looks every hour for running codespaces and changed visibility, and every week at Actions, artifacts and billing.
+# actions_minutes = 500  # in a week, more is reported
+# scheduled = ["owner/name: workflow"]  # workflows that are meant to run on a schedule
 # gh_host = "machine"  # where `gh` may change repository settings
 # web_hosts = ["127.0.0.1", "localhost", "machine.tailnet.ts.net"]  # names the web page answers to
 # tools = ["/home/you/.local/bin/uv", "/home/you/.local/share/uv/python"]  # what `install` commands may use
