@@ -31,7 +31,7 @@ PATH = "/v1/chat/completions"
 PASSED = {"accept", "accept-encoding", "content-type", "user-agent", "x-affinity"}  # from the reviewer
 DROPPED = {"connection", "content-length", "keep-alive", "set-cookie", "transfer-encoding"}  # from the answer
 HEAD_LIMIT = 65536
-BODY_LIMIT = 32 * 1024 * 1024
+BODY_LIMIT = 8 * 1024 * 1024  # a whole conversation, many times over
 AT_ONCE = 32
 CLIENT_TIMEOUT = 60  # without a sign of life
 ASKING_TIMEOUT = 60  # for a whole request to arrive, however slowly it trickles in
@@ -194,6 +194,7 @@ class Proxy:
         self.connect = connect or (lambda: http.client.HTTPSConnection(HOST, timeout=MODEL_TIMEOUT))
         self.say = say or (lambda text: print(text, file=sys.stderr, flush=True))
         self.lock, self.places = threading.Lock(), threading.BoundedSemaphore(AT_ONCE)
+        self.reading = threading.Lock()  # one body at a time, since parsing takes several times its size
 
     def serve(self, listener: socket.socket) -> None:
         while True:
@@ -279,9 +280,18 @@ class Proxy:
 
     def _checked(self, body: bytes) -> bytes:
         """The request as it goes out. It is written anew, so that what was checked is what the host reads."""
+        with self.lock:
+            if self.requests < 1 or self.bytes < len(body):
+                raise Refused("this session has used up its limit", "429 Too Many Requests")
+            self.requests -= 1
+            self.bytes -= len(body)
+        with self.reading:
+            return self._rewritten(body)
+
+    def _rewritten(self, body: bytes) -> bytes:
         try:
             asked = json.loads(body)
-        except ValueError:
+        except (ValueError, RecursionError):
             asked = None
         if not isinstance(asked, dict):
             raise Refused("a request I can't read")
@@ -289,13 +299,7 @@ class Proxy:
             raise Refused(f"model {ascii(asked.get('model'))[:80]}")
         if asked.get("n") not in (None, 1):
             raise Refused("more than one answer at once")
-        body = json.dumps(asked).encode()
-        with self.lock:
-            if self.requests < 1 or self.bytes < len(body):
-                raise Refused("this session has used up its limit", "429 Too Many Requests")
-            self.requests -= 1
-            self.bytes -= len(body)
-        return body
+        return json.dumps(asked).encode()
 
     @staticmethod
     def _answer(inner, answer) -> None:

@@ -9,7 +9,7 @@ import httpx
 import pytest
 from relay_client import ToolResult
 
-from code_review import checkouts
+from code_review import checkouts, packages
 from code_review.checkouts import Checkouts
 from code_review.config import Config, Project
 from code_review.github import NotMergeable
@@ -102,6 +102,7 @@ class FakeBoard:
                 "status": "running",
                 "end": "open",
                 "token": token,
+                "sandbox": request.get("sandbox"),
             }
         if self.unknown:
             raise Unknown(found)
@@ -113,6 +114,7 @@ class FakeBoard:
 
     def deliver(self, task, session, content, key):
         self.sent.append((task, key))
+        self.said = content
         return {"state": self.delivers}
 
     def stop(self, task):
@@ -818,3 +820,28 @@ def test_nothing_a_reviewer_leaves_behind_runs_or_leads_elsewhere(w, tmp_path):
     trees.remove(1)
     assert not list((tmp_path / "own").glob("desks/*")) and not list((tmp_path / "own").glob("aside/*"))
     assert (outside / "keep").read_text() == "mine" and not ran.exists()
+
+
+def test_a_sandboxed_reviewer_gets_its_packages_first(w, monkeypatch):
+    installed = []
+
+    def install(desk, command, tools):
+        installed.append(((desk / "code" / "b.txt").read_text(), command, tools))
+        if len(installed) == 2:
+            raise packages.Failed("no such package")
+
+    monkeypatch.setattr(packages, "install", install)
+    w.service.config.projects[:] = [Project("o/r", "App", sandbox="box", install="get")]
+    first = w.commit("fix", "b.txt", "1")
+    w.github.add(1, "fix")
+    w.tick()
+    task = w.board.tasks["t0"]
+    assert (
+        task["sandbox"] == "box" and "without a network" in task["prompt"] and "failed" not in task["prompt"]
+    )
+    w.store.submit(1, first, "bad", [BUG], [])
+    w.commit("fix", "b.txt", "2")
+    w.tick()
+    w.tick()
+    assert installed == [("1", "get", []), ("2", "get", [])]
+    assert "no such package" in w.board.said and w.board.launches == 1
