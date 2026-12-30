@@ -887,3 +887,29 @@ def test_a_closed_review_does_not_wait_for_a_reviewer_that_cannot_be_stopped(w, 
     monkeypatch.setattr(w.board, "stop", stop)
     w.service.stop_idle()
     assert not w.board.running() and not desk.exists()
+
+
+def test_a_short_outage_of_switchboard_is_one_line_in_the_log(w, monkeypatch, caplog):
+    w.commit("fix", "b.txt", "1")
+    w.github.add(1, "fix")
+    w.tick()
+    away = httpx.ConnectError("refused", request=httpx.Request("GET", "http://127.0.0.1:7777/tasks/1"))
+
+    def refuse(_):
+        raise error
+
+    for error, level, words in (
+        (away, "WARNING", "o/r #1: 127.0.0.1:7777 can't be reached"),
+        (httpx.ConnectError("refused"), "WARNING", "o/r #1: a host can't be reached"),
+        (ValueError("a mistake of ours"), "ERROR", "o/r #1: this pass failed"),
+    ):
+        caplog.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr(w.board, "task", refuse)
+            w.tick()
+        (record,) = caplog.records
+        assert record.levelname == level and words in record.getMessage()
+        assert bool(record.exc_info) == (level == "ERROR")
+    caplog.clear()
+    w.tick()
+    assert not caplog.records and w.store.current_round(1)["state"] == "reviewing"

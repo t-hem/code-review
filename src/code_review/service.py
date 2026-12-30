@@ -6,6 +6,7 @@ import logging
 import pathlib
 import secrets
 import time
+from contextlib import contextmanager
 
 import httpx
 
@@ -92,6 +93,22 @@ holes and crashes. You can't run anything, so say what you could not check. In l
 yourself, then all new changes. When submit_review has succeeded, end your turn and wait for the next message."""
 
 
+@contextmanager
+def _contained(what: str):
+    """Keep trouble with one project or review from stopping the others. The next pass tries again, so a host that is
+    away for a moment, as Switchboard is during a restart, gets a line in the log and not a traceback."""
+    try:
+        yield
+    except httpx.ConnectError as error:
+        try:
+            where = error.request.url.netloc.decode()
+        except RuntimeError:  # httpx raises this for an error that has no request
+            where = "a host"
+        log.warning("%s: %s can't be reached, trying again on the next pass", what, where)
+    except Exception:
+        log.exception("%s: this pass failed", what)
+
+
 class Service:
     def __init__(
         self,
@@ -111,32 +128,24 @@ class Service:
 
     def tick(self) -> None:
         for project in self.config.projects:
-            try:
+            with _contained(project.repo):
                 self._project(project)
-            except Exception:  # one project's trouble must not stop the others
-                log.exception("%s: this pass failed", project.repo)
 
     def _project(self, project: Project) -> None:
         pulls = {p["number"]: p for p in self.github.pulls(project.repo) if p["base"]["ref"] == project.base}
         for review in self._all("SELECT * FROM reviews WHERE repo=? AND state='open'", project.repo):
             if review["pr"] is not None and review["pr"] not in pulls:
-                try:
+                with _contained(f"{project.repo} #{review['pr']}"):
                     self._closed(project, review)
-                except Exception:  # tried again on the next pass
-                    log.exception("%s #%s: could not be closed", project.repo, review["pr"])
         self.trees.fetch(project.repo)
         for pull in pulls.values():
-            try:
+            with _contained(f"{project.repo} #{pull['number']}"):
                 self._pull(project, pull)
-            except Exception:
-                log.exception("%s #%s: this pass failed", project.repo, pull["number"])
         for review in self._all(
             "SELECT * FROM reviews WHERE repo=? AND pr IS NULL AND state='open'", project.repo
         ):
-            try:
+            with _contained(f"{project.repo} {review['branch']}"):
                 self._full(project, review)
-            except Exception:
-                log.exception("%s %s: this pass failed", project.repo, review["branch"])
         self._guard(project)
 
     def _pull(self, project: Project, pull: dict) -> None:
