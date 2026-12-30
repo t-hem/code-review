@@ -95,16 +95,17 @@ yourself, then all new changes. When submit_review has succeeded, end your turn 
 
 @contextmanager
 def _contained(what: str):
-    """Keep trouble with one project or review from stopping the others. The next pass tries again, so a host that is
-    away for a moment, as Switchboard is during a restart, gets a line in the log and not a traceback."""
+    """Keep trouble with one project or review from stopping the others. The next pass tries again, so a host that
+    doesn't answer for a moment, as Switchboard during a restart, gets a line in the log and not a traceback."""
     try:
         yield
-    except httpx.ConnectError as error:
+    except (httpx.NetworkError, httpx.TimeoutException, httpx.RemoteProtocolError) as error:
         try:
             where = error.request.url.netloc.decode()
         except RuntimeError:  # httpx raises this for an error that has no request
             where = "a host"
-        log.warning("%s: %s can't be reached, trying again on the next pass", what, where)
+        kind = type(error).__name__
+        log.warning("%s: no answer from %s (%s), trying again on the next pass", what, where, kind)
     except Exception:
         log.exception("%s: this pass failed", what)
 

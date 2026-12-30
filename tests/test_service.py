@@ -899,8 +899,11 @@ def test_a_short_outage_of_switchboard_is_one_line_in_the_log(w, monkeypatch, ca
         raise error
 
     for error, level, words in (
-        (away, "WARNING", "o/r #1: 127.0.0.1:7777 can't be reached"),
-        (httpx.ConnectError("refused"), "WARNING", "o/r #1: a host can't be reached"),
+        (away, "WARNING", "o/r #1: no answer from 127.0.0.1:7777 (ConnectError)"),
+        (httpx.ConnectError("refused"), "WARNING", "o/r #1: no answer from a host (ConnectError)"),
+        (httpx.ConnectTimeout("slow"), "WARNING", "no answer from a host (ConnectTimeout)"),
+        (httpx.ReadTimeout("slow"), "WARNING", "no answer from a host (ReadTimeout)"),
+        (httpx.RemoteProtocolError("gone"), "WARNING", "no answer from a host (RemoteProtocolError)"),
         (ValueError("a mistake of ours"), "ERROR", "o/r #1: this pass failed"),
     ):
         caplog.clear()
