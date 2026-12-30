@@ -39,6 +39,9 @@ class Config:
     weekly: str = "Sun 22:00"  # the full review and the check for forgotten work. Empty turns both off.
     idle_days: int = 14
     hosts: list[str] = field(default_factory=list)  # by SSH name; the check looks for clones there
+    account_application: str = "Code Review"  # whose contact hears about the GitHub account
+    actions_minutes: int = 500  # in a week, for all repositories. More is reported.
+    scheduled: list[str] = field(default_factory=list)  # expected, as "owner/name: workflow"
     gh_host: str = ""  # where `gh` is logged in as someone who may change repository settings
     tools: list[str] = field(default_factory=list)  # programs that `install` commands need, such as uv
     switchboard: str = "http://127.0.0.1:7777"

@@ -71,6 +71,7 @@ GitHub  <-- poll PRs, publish check, comment --  Code Review  -- launch, follow 
 | `model_proxy` | The way from a reviewer's sandbox to its model. Started by Switchboard for each session |
 | `outbox` | Deliveries to Relay and GitHub, retried separately from inference |
 | `hygiene` | Weekly inventory, candidates, retention decisions |
+| `account` | The GitHub account, with a token that can only read: codespaces and visibility every hour; Actions, artifacts, schedules and billing every week. Only reports |
 | `web` | Reviews, manual start, schedule, retained branches, failures |
 
 **Data.** `projects`, `reviews` (one per PR or manual run), `rounds` (unique on review and head SHA), `findings`,
