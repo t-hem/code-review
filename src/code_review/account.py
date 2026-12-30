@@ -121,8 +121,13 @@ def inspect(
         except (httpx.HTTPError, KeyError, TypeError, ValueError) as error:
             lines.append(f"Incomplete: {what} could not be checked. {why(error)}.")
 
+    listed: set[str] | None = None  # the repositories with a codespace, once GitHub has told us
+
     def codespaces():
-        for c in account.codespaces():
+        nonlocal listed
+        spaces = account.codespaces()
+        listed = {c["repo"].split("/")[-1] for c in spaces}
+        for c in spaces:
             if c["name"] not in kept:
                 state = "is running" if c["running"] else "is stopped, but its storage still counts"
                 used = f", last used {c['used'][:10]}" if c["used"] else ""
@@ -135,8 +140,11 @@ def inspect(
     def usage():
         used, billed = 0.0, 0.0
         larger: dict[tuple[str, str], float] = {}
+        stored = set()
         for item in account.usage(week, now):
             billed += item.get("netAmount") or 0
+            if item["product"].lower() == "codespaces" and item["date"][:10] == _day(now):
+                stored.add(item.get("repositoryName") or "unknown")
             if item["product"].lower() == "actions" and item["unitType"].lower().startswith("minute"):
                 used += item["quantity"]
                 if LARGER.search(item["sku"]):
@@ -146,6 +154,11 @@ def inspect(
             yield f"GitHub charged ${billed:.2f} in the last 7 days, after what is free."
         if used > minutes:
             yield f"Actions ran for {used:.0f} minutes in the last 7 days, more than the {minutes} set as normal."
+        for repo in sorted(stored - listed) if listed is not None else ():
+            yield (
+                f"GitHub counted Codespaces use for {quiet(repo)} today, but lists no codespace there. It is fine if one "
+                "was deleted today. Otherwise look at https://github.com/codespaces."
+            )
         for (repo, sku), n in larger.items():
             yield f"{quiet(repo)} used a larger runner, which is never free: {quiet(sku)}, {n:.0f} minutes."
 
