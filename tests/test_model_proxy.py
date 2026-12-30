@@ -102,7 +102,8 @@ def ask(world, method="POST", path=PATH, body=None, headers=None, stream=False):
     context = ssl.create_default_context(cafile=str(world.shared / "ca.pem"))
     connection = http.client.HTTPConnection(HOST)
     connection.sock = context.wrap_socket(raw, server_hostname=HOST)
-    body = json.dumps({"model": "glm"} if body is None else body)
+    if not isinstance(body, bytes):
+        body = json.dumps({"model": "glm"} if body is None else body)
     connection.request(method, path, body, {"Authorization": "Bearer dummy", **(headers or {})})
     answer = connection.getresponse()
     return answer if stream else (answer.status, answer.read(), dict(answer.getheaders()))
@@ -255,3 +256,10 @@ def test_no_control_characters_go_to_the_host(world):
         head = f"POST {PATH} HTTP/1.1\r\nUser-Agent: a\r b\r\nContent-Length: 15\r\n\r\n"
         inner.sendall(head.encode() + b'{"model":"glm"}')
         assert inner.recv(100).startswith(b"HTTP/1.1 403") and not world.got
+
+
+def test_a_session_past_its_limit_costs_no_parsing(world, monkeypatch):
+    world.proxy.requests = 1
+    assert ask(world, body=b"[" * 100_000)[0] == 403  # nested too deep to read, and counted
+    monkeypatch.setattr("code_review.model_proxy.json.loads", lambda _: pytest.fail("parsed"))
+    assert ask(world)[0] == 429
