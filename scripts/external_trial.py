@@ -18,9 +18,9 @@ import uvicorn
 
 from code_review.checkouts import Checkouts
 from code_review.config import HOME, load
+from code_review.instructions import EXTERNAL_RULES
 from code_review.origin import EXTERNAL
 from code_review.reviewer_mcp import READ, REPORT, build_app
-from code_review.service import EXTERNAL_RULES
 from code_review.store import Store
 from code_review.switchboard import Switchboard
 

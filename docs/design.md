@@ -18,6 +18,7 @@ It is one Python service with SQLite and a small web page, bound to localhost.
 | --- | --- |
 | `service` | One pass over every project: notices PRs, runs reviews, merges and watches base branches |
 | `store` | The database: reviews, rounds, findings, blocking rules, migrations |
+| `instructions` | What a new reviewer is told |
 | `github` | App authentication, polling, check runs, PR comments, opening and merging PRs |
 | `switchboard` | Launches, follows up and stops reviewers |
 | `relay` | Posts with attachments and mentions, and reads direct messages |
