@@ -14,6 +14,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse
 from starlette.routing import Route
 
+from .report import sort_of
 from .service import Service
 from .store import label
 
@@ -97,7 +98,9 @@ def build(service: Service) -> Starlette:
         reviews = []
         for r in query("SELECT * FROM reviews ORDER BY id DESC LIMIT 100"):
             last = service.store.current_round(r["id"])
-            if r["pr"] is None:
+            if r["pr"] is None and last is None:  # it only has findings that a pull request left for later
+                state = "Not reviewed yet"
+            elif r["pr"] is None:
                 state = tone(last["state"], FULL_WORDS[last["state"]])
             elif r["state"] != "open":
                 state = tone(r["state"], r["state"].capitalize())
@@ -215,15 +218,18 @@ def build(service: Service) -> Starlette:
         for f in findings:
             state = f["state"].replace("_", " ")
             body += f'<div class="finding"><h3>{label(f["number"])}: {escape(f["title"])}</h3>'
-            body += f'<p class="dim">{f["severity"]}, {state} · {escape(f["location"])}</p>'
+            body += f'<p class="dim">{sort_of(dict(f))}, {state} · {escape(f["location"])}</p>'
             for name, key in (("Evidence", "evidence"), ("Impact", "impact"), ("Suggested fix", "fix")):
                 body += f"<p><b>{name}.</b> {escape(f[key])}</p>"
             notes = query(
-                "SELECT e.*, r.number FROM finding_events e JOIN rounds r ON r.id=e.round WHERE finding=? ORDER BY r.number",
+                "SELECT r.number, 0 AS answer, e.disposition AS what, e.note FROM finding_events e JOIN rounds r ON r.id=e.round"
+                " WHERE finding=? UNION ALL SELECT r.number, 1, CASE later WHEN 1 THEN 'left for later' ELSE 'explained' END,"
+                " a.reason FROM answers a JOIN rounds r ON r.id=a.round WHERE finding=? ORDER BY 1, 2",
+                f["id"],
                 f["id"],
             )
             for e in notes:
-                words = f"Round {e['number']}, {e['disposition'].replace('_', ' ')}: {e['note']}"
+                words = f"Round {e['number']}, {e['what'].replace('_', ' ')}: {e['note']}"
                 body += f'<p class="dim">{escape(words)}</p>'
             body += "</div>"
         return page(title, body if findings else body + '<p class="dim">None.</p>')

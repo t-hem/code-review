@@ -23,6 +23,7 @@ PAGE = 60_000  # characters
 
 
 class Finding(BaseModel):
+    kind: Literal["defect", "quality"] = "defect"
     severity: Literal["critical", "high", "medium", "low"]
     title: str
     location: str
@@ -63,7 +64,8 @@ def build(store: Store, port: int, trees: Checkouts | None = None) -> FastMCP:
 
     @server.tool()
     def get_review_context(ctx: Context) -> dict:
-        """The commit to review now, the earlier findings that are still open, and problems left alone on purpose."""
+        """The commit to review now, the earlier findings that are still open with their author's answers, and problems left
+        alone on purpose."""
         review = review_of(ctx)
         current = store.current_round(review)
         if current is None:
@@ -78,6 +80,10 @@ def build(store: Store, port: int, trees: Checkouts | None = None) -> FastMCP:
             "state": current["state"],
             "open_findings": store.open_findings(review),
             "accepted_risks": [{k: risk[k] for k in told} for risk in known],
+            "left_for_later": [
+                {k: f[k] for k in ("severity", "title", "location", "reason")}
+                for f in store.left_for_later(review)
+            ],
         }
 
     @server.tool()

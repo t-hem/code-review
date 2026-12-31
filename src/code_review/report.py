@@ -5,6 +5,11 @@ from .origin import OURS
 VERDICTS = {"clear": "Clear", "changes_requested": "Changes requested"}
 
 
+def sort_of(finding: dict) -> str:
+    """Its severity, and its kind if that isn't the usual one."""
+    return finding["severity"] + (" quality" if finding.get("kind") == "quality" else "")
+
+
 def quiet(text: str) -> str:
     """Break every @mention without changing how it reads."""
     return text.replace("@", "@\u200b")
@@ -29,9 +34,14 @@ def markdown(
     ]
     for item in findings:
         parts.append(
-            f"### {item['id']} ({item['severity']}): {quiet(item['title'])}\n\n"
+            f"### {item['id']} ({sort_of(item)}): {quiet(item['title'])}\n\n"
             f"- **Where:** {quiet(item['location'])}\n- **Evidence:** {quiet(item['evidence'])}\n"
             f"- **Impact:** {quiet(item['impact'])}\n- **Suggested fix:** {quiet(item['fix'])}"
+            + (
+                f"\n- **Still open because:** {quiet(item['kept_because'][-1])}"
+                if item.get("kept_because")
+                else ""
+            )
         )
     if not findings:
         parts.append("None.")
@@ -83,8 +93,9 @@ def post(
     summary: str,
     origin: str,
     merge: bool = True,
+    holding: list[dict] = (),
 ) -> str:
-    """The Relay post. Only `mention` can notify anyone."""
+    """The Relay post. `holding` are the findings that keep the pull request from merging. Only `mention` can notify anyone."""
     if origin != OURS:
         next_step = (
             "This PR is from someone else, so it is only reviewed. It won't be fixed or merged automatically."
@@ -94,7 +105,14 @@ def post(
     elif verdict == "clear":
         next_step = "It will be merged automatically once the other checks pass."
     else:
-        next_step = "Push the fix to this PR to start another round."
+        names = ", ".join(f"{f['id']} ({sort_of(f)})" for f in holding)
+        it = f"{repo.split('/')[1]}#{pr}"
+        next_step = (
+            f"These hold the merge: {names}. Fix them on this branch and push. If the code is right as it is, send me: "
+            f"explain {it} <finding> <why>"
+        )
+        if any(f["severity"] == "medium" for f in holding):
+            next_step += f"\nA medium one can also wait for another PR: later {it} <finding> <reason>"
     short = quiet(" ".join(summary.split())) if origin == OURS else "The report is on the PR."
     short = short if len(short) <= 600 else short[:600] + "…"
     head = " · ".join(part for part in (mention, f"{repo} #{pr}", f"Round {number}", f"`{sha[:7]}`") if part)

@@ -9,6 +9,7 @@ from .origin import OURS
 
 SEVERITIES = ("critical", "high", "medium", "low")
 BLOCKING = ("critical", "high")
+HOLDING = (*BLOCKING, "medium")  # in our own pull requests, where a medium one waits for an answer
 DISPOSITIONS = ("resolved", "still_open", "withdrawn")
 
 FIRST = """
@@ -66,9 +67,17 @@ CREATE TABLE risks(
 ALTER TABLE rounds ADD COLUMN weekly INTEGER NOT NULL DEFAULT 0;
 """
 
+# An answer belongs to the round whose result it answers. If the finding is still open after the next, it needs a new one.
+THIRD = """
+ALTER TABLE findings ADD COLUMN kind TEXT NOT NULL DEFAULT 'defect';
+CREATE TABLE answers(
+  finding INTEGER NOT NULL REFERENCES findings(id), round INTEGER NOT NULL REFERENCES rounds(id),
+  later INTEGER NOT NULL, agent TEXT NOT NULL, reason TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(finding, round));
+"""
+
 # Each step takes the database from one version to the next, and SQLite's `user_version` counts those done. Only add to the
 # end. The first says IF NOT EXISTS, since databases from before the numbering have all of it and version 0.
-STEPS = [FIRST, SECOND]
+STEPS = [FIRST, SECOND, THIRD]
 
 
 def migrate(db: sqlite3.Connection, steps: list[str]) -> None:
@@ -173,8 +182,9 @@ class Store:
             if not current or current["state"] != "failed":
                 return False
             self.db.execute(
-                "INSERT INTO rounds(review,number,sha,base,created) VALUES(?,?,?,?,?)",
-                (review, self._next("rounds", review), current["sha"], current["base"], time.time()),
+                "INSERT INTO rounds(review,number,sha,base,focus,weekly,created)"
+                " SELECT review,?,sha,base,focus,weekly,? FROM rounds WHERE id=?",
+                (self._next("rounds", review), time.time(), current["id"]),
             )
             return True
 
@@ -196,7 +206,125 @@ class Store:
         rows = self.db.execute(
             "SELECT * FROM findings WHERE review=? AND state='open' ORDER BY number", (review,)
         )
-        return [{"id": label(r["number"]), **{k: r[k] for k in FIELDS}} for r in rows]
+        return [self._told(r) for r in rows]
+
+    def _told(self, row) -> dict:
+        """A finding with what its author answered and why the reviewer kept it, the newest last."""
+        answers = self.db.execute("SELECT reason FROM answers WHERE finding=? ORDER BY at", (row["id"],))
+        notes = self.db.execute(
+            "SELECT note FROM finding_events WHERE finding=? AND disposition='still_open' ORDER BY round",
+            (row["id"],),
+        )
+        return {
+            "id": label(row["number"]),
+            **{k: row[k] for k in FIELDS},
+            "answers": [r["reason"] for r in answers],
+            "kept_because": [r["note"] for r in notes],
+        }
+
+    def unanswered(self, review: int) -> list[str]:
+        """The findings that hold the merge and have no answer since the last result."""
+        severities = self._holding(review)
+        rows = self.db.execute(
+            "SELECT number FROM findings WHERE review=? AND state='open'"
+            f" AND severity IN ({','.join('?' * len(severities))}) AND id NOT IN"
+            " (SELECT finding FROM answers WHERE round=(SELECT max(id) FROM rounds WHERE review=?)) ORDER BY number",
+            (review, *severities, review),
+        )
+        return [label(r["number"]) for r in rows]
+
+    def _holding(self, review: int) -> tuple[str, ...]:
+        """A stranger can't answer us, and a review of a whole repository holds nothing."""
+        row = self.db.execute("SELECT origin, pr FROM reviews WHERE id=?", (review,)).fetchone()
+        return HOLDING if row["origin"] == OURS and row["pr"] is not None else BLOCKING
+
+    def answer(self, review: int, number: int, later: bool, agent: str, reason: str) -> list[str]:
+        """The author's answer to a finding that holds the merge: why the code is right, or that it is `later` work.
+        Returns the findings that still need one. After the last, the reviewer judges the explanations in a new round on
+        the same commit. If there are none to judge, the pull request is clear."""
+        with self._transaction():
+            current = self.current_round(review)
+            if not current or current["state"] != "changes_requested":
+                raise Refused("No result is waiting for an answer. If a review is running, wait for it.")
+            found = self.db.execute(
+                "SELECT * FROM findings WHERE review=? AND number=? AND state='open'", (review, number)
+            ).fetchone()
+            if not found:
+                raise Refused(f"There is no open finding {label(number)}.")
+            if found["severity"] not in HOLDING:
+                raise Refused(f"{label(number)} is {found['severity']}, so it needs no answer.")
+            if later and found["severity"] in BLOCKING:
+                raise Refused(f"{label(number)} is {found['severity']}, so it can't wait. Fix or explain it.")
+            self.db.execute(
+                "INSERT OR REPLACE INTO answers VALUES(?,?,?,?,?,?)",
+                (found["id"], current["id"], later, agent, reason, time.time()),
+            )
+            if later:
+                self.db.execute("UPDATE findings SET state='later' WHERE id=?", (found["id"],))
+            if left := self.unanswered(review):
+                return left
+            explained = self.db.execute(
+                "SELECT 1 FROM answers a JOIN findings f ON f.id=a.finding WHERE a.round=? AND f.state='open'",
+                (current["id"],),
+            ).fetchone()
+            state, summary = (
+                ("reviewing", None) if explained else ("clear", "What held the merge is left for later.")
+            )
+            self.db.execute(
+                "INSERT INTO rounds(review,number,sha,base,state,summary,created) VALUES(?,?,?,?,?,?,?)",
+                (
+                    review,
+                    self._next("rounds", review),
+                    current["sha"],
+                    current["base"],
+                    state,
+                    summary,
+                    time.time(),
+                ),
+            )
+            return []
+
+    def left_for_later(self, review: int) -> list[dict]:
+        rows = self.db.execute(
+            "SELECT f.*, a.reason FROM findings f JOIN answers a ON a.finding=f.id AND a.later=1"
+            " WHERE f.review=? AND f.state='later' GROUP BY f.id ORDER BY f.number",
+            (review,),
+        )
+        return [{**r, "finding": r["id"], "id": label(r["number"])} for r in map(dict, rows)]
+
+    def carry_over(self, review: int, repo: str, base: str) -> list[str]:
+        """Move what was left for later to the lasting full review of the base branch, so that it isn't lost with the pull
+        request. Returns the new names. Doing it again moves nothing twice."""
+        with self._transaction():
+            left = self.left_for_later(review)
+            if not left:
+                return []
+            row = self.db.execute(
+                "SELECT id FROM reviews WHERE repo=? AND branch=? AND pr IS NULL", (repo, base)
+            ).fetchone()
+            whole = (
+                row["id"]
+                if row
+                else self.db.execute(
+                    "INSERT INTO reviews(repo,branch,origin,state,created) VALUES(?,?,?,'done',?)",
+                    (repo, base, OURS, time.time()),
+                ).lastrowid
+            )
+            pr = self.db.execute("SELECT pr FROM reviews WHERE id=?", (review,)).fetchone()["pr"]
+            names = []
+            for item in left:
+                number = self._next("findings", whole)
+                item["evidence"] += f"\n\nLeft for later in #{pr}: {item['reason']}"
+                self._add_finding(whole, number, item["first_round"], item)
+                self.db.execute("UPDATE findings SET state='carried_over' WHERE id=?", (item["finding"],))
+                names.append(label(number))
+            return names
+
+    def _add_finding(self, review: int, number: int, round_id: int, item: dict) -> None:
+        self.db.execute(
+            f"INSERT INTO findings(review,number,first_round,{','.join(FIELDS)}) VALUES(?,?,?{',?' * len(FIELDS)})",
+            (review, number, round_id, *(item[k] for k in FIELDS)),
+        )
 
     def accept_risk(self, review: int, number: int, agent: str, reason: str) -> bool:
         """Leave an open finding alone on purpose. False if there is no such open finding."""
@@ -266,15 +394,10 @@ class Store:
                 if item["disposition"] != "still_open":
                     self.db.execute("UPDATE findings SET state=? WHERE id=?", (item["disposition"], finding))
             for item in findings:
-                self.db.execute(
-                    f"INSERT INTO findings(review,number,first_round,{','.join(FIELDS)}) VALUES(?,?,?,?,?,?,?,?,?)",
-                    (review, self._next("findings", review), row["id"], *(item[k] for k in FIELDS)),
+                self._add_finding(
+                    review, self._next("findings", review), row["id"], {"kind": "defect", **item}
                 )
-            blocking = self.db.execute(
-                f"SELECT count(*) FROM findings WHERE review=? AND state='open' AND severity IN {BLOCKING}",
-                (review,),
-            ).fetchone()[0]
-            state = "changes_requested" if blocking else "clear"
+            state = "changes_requested" if self.unanswered(review) else "clear"
             self.db.execute(
                 "UPDATE rounds SET state=?,summary=?,submission=? WHERE id=?",
                 (state, summary, submission, row["id"]),
@@ -322,7 +445,9 @@ class Store:
 
     def _answer(self, review: int, round_id: int) -> dict:
         row = self.db.execute("SELECT number,sha,state FROM rounds WHERE id=?", (round_id,)).fetchone()
-        new = self.db.execute("SELECT number FROM findings WHERE first_round=? ORDER BY number", (round_id,))
+        new = self.db.execute(
+            "SELECT number FROM findings WHERE first_round=? AND review=? ORDER BY number", (round_id, review)
+        )
         return {
             "round": row["number"],
             "sha": row["sha"],
@@ -339,7 +464,7 @@ class Store:
         return _Transaction(self.db)
 
 
-FIELDS = ("severity", "title", "location", "evidence", "impact", "fix")
+FIELDS = ("kind", "severity", "title", "location", "evidence", "impact", "fix")
 
 
 def label(number: int) -> str:
