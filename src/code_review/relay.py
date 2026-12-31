@@ -12,6 +12,7 @@ log = logging.getLogger("code_review")
 
 COMMAND = re.compile(
     r"(open)\s+([\w./-]+)\s+([\w./-]+(?:\s+.+)?)|(register)\s+([\w./-]+?)\s*#(\d+)|(accept)\s+incident()\s+(\d+)"
+    r"|(explain|later)\s+([\w./-]+?)\s*#(\d+\s+CR-\d+\s+.+)"
     r"|(accept\s+risk)\s+([\w./-]+)\s+(CR-\d+\s+.+)"
     r"|(retain)\s+(codespace)\s+([\w.-]+\s+\d+)"
     r"|(continue)\s+([\w./-]+?)\s*#(\d+)|(retain)\s+([\w./-]+)\s+([\w./-]+)",
@@ -21,6 +22,8 @@ HELP = (
     "Send one of these as a direct message:\n"
     "open <repo> <branch> <title>   opens a PR for a branch you pushed\n"
     "register <repo>#<number>   tells me a PR is yours\n"
+    "explain <repo>#<number> <finding> <why the code is right>   lets the reviewer judge your answer\n"
+    "later <repo>#<number> <finding> <reason>   leaves a medium finding for a later PR\n"
     "accept risk <repo> <finding> <reason>   leaves a finding of a full review alone on purpose\n"
     "retain <repo> <branch>   keeps an old branch out of the weekly check\n"
     "retain codespace <name> <days>   stops the warnings about a codespace for that long"

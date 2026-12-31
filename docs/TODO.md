@@ -2,46 +2,11 @@
 
 Larger work that needs a plan first. Nothing here is urgent.
 
-## Review the quality of the implementation, not only its correctness
+## More than one reviewer
 
-Agents tend to stop once something works. The reviewer is told to report real defects only, so it keeps quiet about
-code that works but is patched together. It should also raise what an experienced maintainer would question.
-
-**What to look for**, in pull requests and even more in full reviews:
-
-- Band-aids: a workaround that hides a symptom instead of fixing its cause.
-- Special cases: hardcoded exceptions, magic values, branches for one scenario.
-- Shortcuts: foreseeable cases left out, or work pushed onto a part that shouldn't do it.
-- Defensive clutter: fallbacks, repeated checks, retries, sleeps or exception handling that hide failures.
-- Against the grain: going around an existing abstraction, doing again what exists, or code in a surprising place.
-- Layers of patches: fixes that are each reasonable, but together say that the original design needs another look. For a fix,
-  read the surrounding code and the history of that behaviour. Repeated fixes, a growing list of exceptions or more and more
-  coordination between parts are signs, even if this one change looks fine alone.
-- Overengineering: abstractions, settings or dependencies out of proportion to the problem.
-- Code shaped to satisfy one test or example instead of the general problem.
-- Changes nobody explained, or outside the stated purpose.
-- Leftovers: dead logic, abandoned compatibility paths, stale comments, temporary workarounds.
-
-The question to ask is whether one would like to maintain this in six months, and how it would look if the whole problem had
-been understood from the start. Such a finding needs no proof of a defect, but it does need the exact code, the reason for the
-doubt and, if possible, a cleaner way. A wrong alarm now and then is fine. Personal style, formatting, imagined future
-needs and findings made up to have some are not.
-
-**How it could work:**
-
-- A finding gets a category, `defect` or `quality`. Worth explaining is low, a real maintenance problem or an apparent
-  workaround is medium. High only if it demonstrably causes wrong or unreliable behaviour.
-- Medium and low don't block a merge today, so nobody has to answer. A medium quality finding would hold the merge until
-  the author answers it: fixed, justified (with the reason), deferred (agreed, but separate work) or disputed. The reviewer then
-  withdraws the finding or keeps it.
-- Low ones need no answer, so that small remarks don't cost another round.
-
-**To settle in the plan:**
-
-- How an author answers without a push: a command to the service, a line in a commit message, or both.
-- What happens if author and reviewer keep disagreeing. The rounds that already lead to the contact and then the owner fit.
-- Whether a deferred finding is carried over to the project's full review, so that it isn't lost.
-- The cost: a trial on past pull requests first, to see how many findings come up and how many are worth it.
+One review misses a lot. In a trial with 20 reviews of the same change, a serious defect came up in 4. Two or three independent
+reviews of a PR would find more, at two or three times the cost. To settle: for which PRs, whether with different models, and
+how to merge their findings without reporting one twice.
 
 ## Publishing
 

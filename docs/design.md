@@ -61,8 +61,19 @@ A round is `reviewing`, then `clear`, `changes_requested`, `superseded` or `fail
 - A crash or timeout gets one more reviewer. Then the round has failed: the check stays blocked and the web page offers a retry.
 - The service numbers the findings (`CR-001`) and applies the blocking rules, not the reviewer. A result that says nothing
   about an earlier open finding is refused.
-- Critical and high findings block. After 3 unsuccessful rounds the project's contact is asked to help. After 6, new pushes
+- In our own pull requests critical, high and medium findings hold the merge. An answer from the author is stored with the
+  round it answers. Once every finding that holds has one, the explanations go to the reviewer in a new round on the same
+  commit. One that is still open after that needs a fix or a new answer. `later` needs no reviewer, only works for medium
+  ones, and moves the finding to the lasting full review at the merge, so it isn't lost.
+- In other people's pull requests only critical and high count, since a stranger can't answer in Relay.
+- After 3 unsuccessful rounds the project's contact is asked to help. After 6, new pushes
   wait until the owner allows more.
+
+## Quality findings
+
+The reviewer also reports code that works but that a maintainer would question. Before this was built, three merged PRs were
+reviewed 10 times each with and without these instructions. The known defects were found about equally often, so
+they don't distract from defects. The same trial showed how much one review misses: a serious defect came up in 4 of 20.
 
 ## Merging
 

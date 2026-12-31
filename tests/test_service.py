@@ -546,9 +546,9 @@ def test_merge_message_lists_open_findings(w):
     sha = w.commit("fix", "b.txt", "1")
     w.github.add(1, "fix")
     w.tick()
-    w.submit(1, sha, "ok", [{**BUG, "severity": "medium"}], [])
+    w.submit(1, sha, "ok", [{**BUG, "severity": "low"}], [])
     w.tick()
-    assert "CR-001 (medium)" in w.outbox()["o/r#1 merged"]["text"]
+    assert "CR-001 (low)" in w.outbox()["o/r#1 merged"]["text"]
 
 
 def test_switchboard_shows_the_application_and_pr(w):
