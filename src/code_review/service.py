@@ -152,8 +152,7 @@ class Service:
         if pull["head"]["sha"] != sha or pull["mergeable"] is None:
             return  # moved on, or GitHub is still working it out
         if not pull["mergeable"]:
-            text = f"{repo} #{pr} is clear but conflicts with {project.base}. Update the branch and push; it is then reviewed again."
-            self.reporter.tell(project, review, f"conflict {sha[:12]}", text)
+            self.reporter.conflict(project, review, sha)
             return
         if not self.github.others_pass(repo, sha):
             return
@@ -166,12 +165,7 @@ class Service:
         try:
             merged = self.github.merge(repo, pr, sha)
         except NotMergeable as error:
-            self.reporter.tell(
-                project,
-                review,
-                f"refused {sha[:12]}",
-                f"{repo} #{pr} is clear, but GitHub refused to merge it: {error}",
-            )
+            self.reporter.refused(project, review, sha, error)
             return
         self._merged(project, review, merged)
 
