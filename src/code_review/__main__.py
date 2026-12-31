@@ -98,7 +98,7 @@ async def main() -> None:
     # A token that can only read the account. Without one, its codespaces and billing aren't checked.
     person = Account(secret("account-token")) if (HOME / "account-token").exists() else None
     service = Service(config, store, github, board, trees, person)
-    commands = Commands(config, store, github, service.weekly, service.account)
+    commands = Commands(config, store, github, service.weekly, service.account_watch)
     server = Server(build_app(store, config.port, trees), config.port)
     web = Server(build_web(service), config.web_port, lifespan="off")
     relay = RelayClient(config.relay, secret("relay-token"))
@@ -144,7 +144,7 @@ async def main() -> None:
         while True:
             await asyncio.sleep(5)
             try:
-                await asyncio.to_thread(service.account.look)
+                await asyncio.to_thread(service.account_watch.look)
             except Exception:
                 log.exception("the hourly check of the GitHub account failed")
             try:

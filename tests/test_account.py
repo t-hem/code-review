@@ -74,16 +74,16 @@ def service(github, tmp_path):
     made = Service(config, store, None, None, None, github.account)
 
     def hour(later=0):
-        made.account._next = 0
+        made.account_watch._next = 0
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr("code_review.account_watch.time.time", lambda: NOW + later)
-            made.account.look()
+            made.account_watch.look()
         return [
             json.loads(r["payload"])["text"] for r in store.db.execute("SELECT * FROM outbox ORDER BY rowid")
         ]
 
     made.hour = hour
-    made.command = Commands(config, store, None, made.weekly, made.account).run
+    made.command = Commands(config, store, None, made.weekly, made.account_watch).run
     return made
 
 
@@ -181,6 +181,6 @@ def test_an_account_that_stays_out_of_reach_is_reported_once(github, service):
 
 def test_the_weekly_check_includes_the_account(github, service):
     github.spaces = [space("x", "Shutdown")]
-    service.account.report("2027-01-03")
+    service.account_watch.report("2027-01-03")
     row = service.store.db.execute("SELECT payload FROM outbox").fetchone()
     assert "Weekly check of the GitHub account" in row["payload"] and "Code Review" in row["payload"]

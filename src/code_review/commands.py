@@ -11,9 +11,11 @@ from .weekly import Weekly
 
 
 class Commands:
-    def __init__(self, config: Config, store: Store, github: GitHub, weekly: Weekly, account: AccountWatch):
+    def __init__(
+        self, config: Config, store: Store, github: GitHub, weekly: Weekly, account_watch: AccountWatch
+    ):
         self.config, self.store, self.github = config, store, github
-        self.weekly, self.account = weekly, account
+        self.weekly, self.account_watch = weekly, account_watch
         self.about_a_project = {
             "open": self._open,
             "register": self._register,
@@ -51,7 +53,7 @@ class Commands:
         name, *days = rest.split()
         if len(days) != 1 or not days[0].isdecimal():
             return "Say for how many days: retain codespace <name> <days>"
-        return self.account.retain(name, int(days[0]), agent)
+        return self.account_watch.retain(name, int(days[0]), agent)
 
     def _open(self, project: Project, rest: str, agent: str) -> str:
         repo, base = project.repo, project.base

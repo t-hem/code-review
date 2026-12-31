@@ -148,7 +148,7 @@ def w(tmp_path):
         world.store = Store(str(tmp_path / "t.db"))
         trees = Checkouts(tmp_path / "data", lambda repo: None, url=str(origin))
         world.service = made = Service(config, world.store, world.github, world.board, trees)
-        world.command = Commands(config, world.store, world.github, made.weekly, made.account).run
+        world.command = Commands(config, world.store, world.github, made.weekly, made.account_watch).run
 
     def outbox(kind="relay"):
         rows = world.store.db.execute("SELECT * FROM outbox WHERE kind=? ORDER BY rowid", (kind,))
