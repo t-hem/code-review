@@ -100,8 +100,10 @@ def sandbox(desk: pathlib.Path, command: str, tools: list[str], run: pathlib.Pat
     here = str(pathlib.Path(__file__).resolve())
     etc = [arg for name in ETC for arg in ("--ro-bind-try", f"/etc/{name}", f"/etc/{name}")]
     return [
-        *("systemd-run", "--user", "--scope", "--quiet", "--collect", "--nice=10"),
+        *("systemd-run", "--user", "--scope", "--quiet", "--collect"),
         *("-p", "MemoryMax=6G", "-p", "MemorySwapMax=0", "-p", "TasksMax=2048"),
+        # A fifth of the usual share when the CPU is full. nice wouldn't do: it can stop counting between services.
+        *("-p", "CPUWeight=20"),
         *(
             "/usr/bin/bwrap",
             "--unshare-all",
