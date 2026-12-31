@@ -142,7 +142,7 @@ async def main() -> None:
         while True:
             await asyncio.sleep(5)
             try:
-                await asyncio.to_thread(service.watch_account)
+                await asyncio.to_thread(service.account.look)
             except Exception:
                 log.exception("the hourly check of the GitHub account failed")
             try:

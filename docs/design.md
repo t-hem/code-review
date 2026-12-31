@@ -27,7 +27,8 @@ It is one Python service with SQLite and a small web page, bound to localhost.
 | `packages` | Installs what a project's tests need, in a sandbox that reaches only package sites |
 | `model_proxy` | The way from a reviewer's sandbox to its model. Switchboard starts it for each session |
 | `hygiene`, `scan` | The weekly look for forgotten work |
-| `account` | The GitHub account, with a token that can only read. Only reports |
+| `account` | Reads the GitHub account, with a token that can only read |
+| `account_watch` | Says in Relay what needs a look there, every hour and every week. Never changes anything |
 | `web` | The web page |
 
 ## Limits it works within
