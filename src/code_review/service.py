@@ -1,6 +1,5 @@
 """One pass over every project: notice pull requests, get each new commit reviewed, report, and merge."""
 
-import contextlib
 import json
 import logging
 import pathlib
@@ -10,7 +9,7 @@ from contextlib import contextmanager
 
 import httpx
 
-from . import hygiene, packages
+from . import packages
 from .account import Account
 from .account_watch import AccountWatch
 from .checkouts import Checkouts
@@ -18,10 +17,11 @@ from .config import Config, Project
 from .github import GitHub, NotMergeable
 from .origin import OURS, origin
 from .outbox import Outbox
-from .report import comment, full, incident, markdown, post, risks
+from .report import comment, full, incident, markdown, people, post
 from .reviewer_mcp import READ, REPORT
 from .store import Refused, Store
 from .switchboard import Busy, Switchboard, Unknown
+from .weekly import Weekly, last_week
 
 log = logging.getLogger("code_review")
 
@@ -171,12 +171,6 @@ def _contained(what: str):
         log.exception("%s: this pass failed", what)
 
 
-def _people(accepted: list[dict]) -> list[str]:
-    """The agents who accepted these, to be shown by name. Relay's IDs for agents start with agt_. A person's ID can be an
-    ordinary word, and replacing that would change the text around it."""
-    return sorted({r["agent"] for r in accepted if r["agent"].startswith("agt_")})
-
-
 class Service:
     def __init__(
         self,
@@ -190,9 +184,7 @@ class Service:
         self.config, self.store, self.github, self.board, self.trees = config, store, github, board, trees
         self.outbox = Outbox(store)
         self.account = AccountWatch(config, store, self.outbox, person)
-        if config.weekly:
-            hygiene.last_due(config.weekly, time.time())  # refuses to start with a schedule it can't read
-        self.checkup_wanted, self._weekly_again = False, 0.0
+        self.weekly = Weekly(config, store, self.outbox, github, trees, self.account, self.start_full)
         # By round: the session that a workspace was prepared for, and what `_place` returned.
         self._ready: dict[int, tuple[int, pathlib.Path, str]] = {}
 
@@ -305,9 +297,12 @@ class Service:
             name = f"{project.repo.split('/')[1]}-full-review-{review['id']}-{round_['number']}.md"
             accepted = self.store.accepted(project.repo)
             report = markdown(project.repo, None, round_["number"], *result, accepted)
-            said = full(project.repo, review["branch"], *result, accepted, self._last_week(), project.base)
-            people = _people(accepted)
-            self._post(project, review, what, said, file=report, name=name, channel=channel, people=people)
+            said = full(
+                project.repo, review["branch"], *result, accepted, last_week(self.config), project.base
+            )
+            self._post(
+                project, review, what, said, file=report, name=name, channel=channel, people=people(accepted)
+            )
         self._run("UPDATE rounds SET reported=1 WHERE id=?", round_["id"])
         self._finish(project, review, "done")
 
@@ -745,143 +740,6 @@ class Service:
         self._run("UPDATE reviews SET state=? WHERE id=?", state, review["id"])
         self.trees.remove(review["id"])
 
-    # -- every week ---------------------------------------------------------------------------
-
-    def weekly(self) -> None:
-        """Run what is due. A run that was missed is made up for within a day."""
-        now, due = time.time(), None
-        if self.config.weekly:
-            due = hygiene.last_due(self.config.weekly, now)
-        if self.checkup_wanted:
-            self.checkup_wanted = False
-            self.checkup(f"asked {int(now)}")
-        if due is None or now - due > hygiene.DAY or now < self._weekly_again:
-            return
-        name = time.strftime("%Y-%m-%d", time.localtime(due))
-        checked = {r["repo"] for r in self._all("SELECT repo FROM checkups WHERE due=?", name)}
-        started = {r["repo"] for r in self._all("SELECT repo FROM weekly_full WHERE due=?", name)}
-        unchecked = [p for p in self.config.projects if p.repo not in checked]
-        unstarted = [p for p in self.config.projects if p.full_weekly and p.repo not in started]
-        if not unchecked and not unstarted:
-            return
-        self._weekly_again = now + 600  # for what fails now
-        self._tell_risks(name)
-        if unchecked:
-            self.checkup(name, self.config.weekly_channel)
-        for project in unstarted:
-            try:
-                self._weekly_full(project)
-                self._run("INSERT OR IGNORE INTO weekly_full VALUES(?,?)", project.repo, name)
-            except Exception:
-                log.exception("%s: the weekly full review did not start", project.repo)
-
-    def _weekly_full(self, project: Project) -> None:
-        """Also without new commits, since one review seldom finds everything."""
-        self.trees.tip(
-            project.repo, project.base
-        )  # raises if the branch isn't here yet, so that it is tried again
-        self.start_full(project.repo, weekly=True)
-
-    def _last_week(self) -> float:
-        """What was accepted after this is new in a weekly report."""
-        now = time.time()
-        return (hygiene.last_due(self.config.weekly, now) if self.config.weekly else now) - 7 * hygiene.DAY
-
-    def _tell_risks(self, due: str) -> None:
-        found = {p.repo: self.store.accepted(p.repo) for p in self.config.projects}
-        if text := risks(self.config.owner, found, self._last_week()):
-            people = _people([r for accepted in found.values() for r in accepted])
-            # It mentions the owner itself, so it goes to no project's contact.
-            payload = {"text": text, "people": people, "channel": self.config.weekly_channel}
-            self.outbox.add(f"accepted risks {due}", "relay", payload)
-
-    def checkup(self, due: str, channel: str = "") -> None:
-        try:
-            self.account.report(due, channel)
-        except Exception:
-            log.exception("the weekly check of the GitHub account failed")
-        kept = {
-            p.repo: [
-                (r["branch"], r["sha"]) for r in self._all("SELECT * FROM retained WHERE repo=?", p.repo)
-            ]
-            for p in self.config.projects
-        }
-        hosts, missing = hygiene.scan(self.config.hosts, kept)
-        for project in self.config.projects:
-            try:
-                self._checkup(project, due, kept[project.repo], hosts, missing, channel)
-            except Exception:  # tried again in a moment, and must not keep the others waiting
-                log.exception("%s: the weekly check failed", project.repo)
-
-    def _checkup(
-        self, project: Project, due: str, kept: list, hosts: dict, missing: dict, channel: str
-    ) -> None:
-        repo = project.repo
-        if self._one("SELECT 1 FROM checkups WHERE repo=? AND due=?", repo, due):
-            return
-        items = hygiene.candidates(
-            repo,
-            project.base,
-            self.github.pulls(repo),
-            self.trees.branches(repo, project.base, kept),
-            hosts,
-            lambda sha: self.trees.pushed(repo, sha),
-            time.time(),
-            self.config.idle_days,
-            set(kept),
-        )
-        setting = self._keep_deleting_branches(repo)
-        result = {"items": items, "missing": missing, "setting": setting}
-        text, cut = hygiene.describe(repo, items, missing, setting)
-        if text:
-            payload = {"text": text, "agent": None, "application": project.application, "channel": channel}
-            if cut:
-                payload |= {"file": json.dumps(result, indent=1), "name": f"{repo.split('/')[1]}-check.json"}
-            self.outbox.add(f"{repo} check {due}", "relay", payload)
-        self._run(
-            "INSERT OR IGNORE INTO checkups(repo,due,at,result) VALUES(?,?,?,?)",
-            repo,
-            due,
-            time.time(),
-            json.dumps(result),
-        )
-
-    def _keep_deleting_branches(self, repo: str) -> str:
-        """GitHub's setting to delete the branch of a merged pull request. Says so if it was off."""
-        if self.github.deletes_branches(repo):
-            return ""
-        why = "no host is set up for that"
-        if self.config.gh_host:
-            change = ("gh", "api", "-X", "PATCH", f"repos/{repo}", "-F", "delete_branch_on_merge=true")
-            try:
-                # Its answer has the new value. Reading the setting again right away can still give the old one.
-                if json.loads(hygiene.on_host(self.config.gh_host, *change)).get("delete_branch_on_merge"):
-                    return "Automatic deletion of merged branches was off on GitHub. I turned it back on."
-                why = "GitHub left it off"
-            except (OSError, ValueError) as error:
-                why = str(error)
-        return f"Automatic deletion of merged branches is off on GitHub, and I couldn't turn it on: {why}."
-
-    def _retain(self, project: Project, branch: str, agent: str) -> str:
-        """Keep the branch as it is now, wherever it is. Later commits on it are kept too, another branch isn't."""
-        last = self._one("SELECT result FROM checkups WHERE repo=? ORDER BY id DESC LIMIT 1", project.repo)
-        items = json.loads(last["result"])["items"] if last else []
-        found = {i["sha"] for i in items if i["name"] == branch and i["sha"]}
-        with contextlib.suppress(RuntimeError):
-            found.add(self.trees.tip(project.repo, branch))
-        if not found:
-            return f"I know no branch {branch} in {project.repo}, on GitHub or in the last weekly check."
-        for sha in found:
-            self._run(
-                "INSERT OR IGNORE INTO retained(repo,branch,sha,agent,at) VALUES(?,?,?,?,?)",
-                project.repo,
-                branch,
-                sha,
-                agent,
-                time.time(),
-            )
-        return f"The weekly check of {project.repo} leaves {branch} alone from now on."
-
     # -- commands from agents -----------------------------------------------------------------
 
     def command(self, agent: str, name: str, repo: str, rest: str) -> str:
@@ -944,7 +802,7 @@ class Service:
             self._run("INSERT OR IGNORE INTO authors VALUES(?,?,?)", project.repo, int(rest), agent)
             return f"You will hear about {project.repo} #{rest}."
         if name == "retain":
-            return self._retain(project, rest, agent)
+            return self.weekly.retain(project, rest, agent)
         branch, _, title = rest.partition(" ")
         if branch == project.base:
             return f"Push your work to its own branch, not {project.base}."

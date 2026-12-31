@@ -146,7 +146,7 @@ async def main() -> None:
             except Exception:
                 log.exception("the hourly check of the GitHub account failed")
             try:
-                await asyncio.to_thread(service.weekly)
+                await asyncio.to_thread(service.weekly.run)
             except Exception:
                 log.exception("the weekly run failed")
 

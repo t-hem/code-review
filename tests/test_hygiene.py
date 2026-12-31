@@ -96,7 +96,7 @@ def names(w):  # noqa: F811
 
 
 def test_forgotten_work_is_listed_and_kept_branches_are_not(w, home):  # noqa: F811
-    w.service.checkup("one")
+    w.service.weekly.checkup("one")
     found = names(w)
     assert found[(HOST, "branch", "lost")].startswith("1 commit not on GitHub")
     assert found[(HOST, "branch", "merged")] == ""
@@ -116,7 +116,7 @@ def test_forgotten_work_is_listed_and_kept_branches_are_not(w, home):  # noqa: F
     assert "leaves stash alone" in w.service.command("agt_1", "retain", "r", "stash")
     assert f"leaves {loose} alone" in w.service.command("agt_1", "retain", "r", loose)
     assert "know no branch" in w.service.command("agt_1", "retain", "r", "nope")
-    w.service.checkup("two")
+    w.service.weekly.checkup("two")
     left = names(w)
     assert not [k for k in left if k[2] in ("stash", loose)]
     assert (HOST, "branch", "demo") in found and (HOST, "branch", "demo") not in left
@@ -132,7 +132,7 @@ def test_forgotten_work_is_listed_and_kept_branches_are_not(w, home):  # noqa: F
 def test_setting_is_turned_back_on(w, home, monkeypatch):  # noqa: F811
     state, asked, answer = [False], [], [True]
     w.github.deletes_branches = lambda repo: state[0]
-    assert "couldn't" in w.service._keep_deleting_branches("o/r")
+    assert "couldn't" in w.service.weekly._keep_deleting_branches("o/r")
     object.__setattr__(w.service.config, "gh_host", "admin")
 
     def on_host(host, *command, text=""):
@@ -140,23 +140,23 @@ def test_setting_is_turned_back_on(w, home, monkeypatch):  # noqa: F811
         return json.dumps({"delete_branch_on_merge": answer[0]})
 
     monkeypatch.setattr(hygiene, "on_host", on_host)
-    assert "turned it back on" in w.service._keep_deleting_branches("o/r")
+    assert "turned it back on" in w.service.weekly._keep_deleting_branches("o/r")
     assert asked[0][0] == "admin" and "repos/o/r" in asked[0][1]
     answer[0] = False
-    assert "GitHub left it off" in w.service._keep_deleting_branches("o/r")
+    assert "GitHub left it off" in w.service.weekly._keep_deleting_branches("o/r")
     state[0] = True
-    assert w.service._keep_deleting_branches("o/r") == "" and len(asked) == 2
+    assert w.service.weekly._keep_deleting_branches("o/r") == "" and len(asked) == 2
 
 
 def test_weekly_runs_once_when_due(w, home, monkeypatch):  # noqa: F811
     now = [at("2026-12-29 17:00")]
-    monkeypatch.setattr("code_review.service.time.time", lambda: now[0])
-    w.service.weekly()
+    monkeypatch.setattr("code_review.weekly.time.time", lambda: now[0])
+    w.service.weekly.run()
     assert not w.store.db.execute("SELECT * FROM checkups").fetchall()  # two days late
     now[0] = at("2027-01-03 22:01")
-    w.service.weekly()
+    w.service.weekly.run()
     now[0] += 3600
-    w.service.weekly()
+    w.service.weekly.run()
     assert [r["due"] for r in w.store.db.execute("SELECT due FROM checkups")] == ["2027-01-03"]
     assert w.store.db.execute("SELECT count(*) FROM rounds WHERE sha IS NOT NULL").fetchone()[0] == 1
     review = w.store.db.execute("SELECT id FROM reviews WHERE pr IS NULL").fetchone()[0]
@@ -164,7 +164,7 @@ def test_weekly_runs_once_when_due(w, home, monkeypatch):  # noqa: F811
     w.submit(review, w.store.current_round(review)["sha"], "ok", [], [])
     w.tick()
     now[0] = at("2027-01-10 22:01")
-    w.service.weekly()
+    w.service.weekly.run()
     assert w.store.current_round(review)["number"] == 2  # again, though nothing changed
 
 
@@ -176,9 +176,9 @@ def test_page_lists_and_releases(w, home):  # noqa: F811
     web = TestClient(build(w.service), base_url="http://127.0.0.1", follow_redirects=False)
     here = {"Origin": "http://127.0.0.1"}
     assert "Not checked yet" in web.get("/").text
-    assert web.post("/checkup").status_code == 403 and not w.service.checkup_wanted
+    assert web.post("/checkup").status_code == 403 and not w.service.weekly.wanted
     assert web.post("/checkup", headers=here).status_code == 303
-    w.service.weekly()
+    w.service.weekly.run()
     assert "branch lost" in web.get("/").text and "away can" in web.get("/").text
     w.service.command("agt_1", "retain", "r", "demo")
     assert "Stop keeping" in web.get("/").text
@@ -188,7 +188,7 @@ def test_page_lists_and_releases(w, home):  # noqa: F811
 
 def test_a_weekly_full_review_that_fails_to_start_is_tried_again(w, home, monkeypatch):  # noqa: F811
     now, tries = [at("2027-01-03 22:01")], []
-    monkeypatch.setattr("code_review.service.time.time", lambda: now[0])
+    monkeypatch.setattr("code_review.weekly.time.time", lambda: now[0])
     start = w.service.start_full
 
     def flaky(repo, **how):
@@ -197,9 +197,9 @@ def test_a_weekly_full_review_that_fails_to_start_is_tried_again(w, home, monkey
             raise RuntimeError("no answer")
         return start(repo, **how)
 
-    monkeypatch.setattr(w.service, "start_full", flaky)
+    monkeypatch.setattr(w.service.weekly, "start_full", flaky)
     for _ in range(4):
-        w.service.weekly()
+        w.service.weekly.run()
         now[0] += 601
     assert len(tries) == 2 and w.store.db.execute("SELECT count(*) FROM checkups").fetchone()[0] == 1
     assert w.store.db.execute("SELECT count(*) FROM rounds").fetchone()[0] == 1
@@ -207,7 +207,7 @@ def test_a_weekly_full_review_that_fails_to_start_is_tried_again(w, home, monkey
 
 def test_the_weekly_run_has_its_own_channel_and_names_accepted_risks(w, home, monkeypatch):  # noqa: F811
     now = [at("2027-01-01 12:00")]
-    monkeypatch.setattr("code_review.service.time.time", lambda: now[0])
+    monkeypatch.setattr("code_review.weekly.time.time", lambda: now[0])
     monkeypatch.setattr("code_review.store.time.time", lambda: now[0])
     object.__setattr__(w.service.config, "weekly_channel", "#weekly")
     w.tick()
@@ -232,8 +232,8 @@ def test_the_weekly_run_has_its_own_channel_and_names_accepted_risks(w, home, mo
     w.commit("master", "a.txt", "changed")
     w.tick()
     now[0] = at("2027-01-10 22:01")
-    w.service.weekly()
-    w.service.weekly()
+    w.service.weekly.run()
+    w.service.weekly.run()
     said = w.outbox()["accepted risks 2027-01-10"]
     assert said["channel"] == "#weekly" and said["people"] == ["agt_1"] and "application" not in said
     first, _, one, *old = said["text"].split("\n")

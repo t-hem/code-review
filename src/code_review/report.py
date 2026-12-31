@@ -189,3 +189,9 @@ def incident(
         f"{owner} can close this by sending me: accept incident {number}"
     )
     return "\n".join([f"Incident {number}. {what}", *lines, end])
+
+
+def people(accepted: list[dict]) -> list[str]:
+    """The agents who accepted these, to be shown by name. Relay's IDs for agents start with agt_. A person's ID can be an
+    ordinary word, and replacing that would change the text around it."""
+    return sorted({r["agent"] for r in accepted if r["agent"].startswith("agt_")})
