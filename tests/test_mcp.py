@@ -2,7 +2,7 @@ import json
 
 from starlette.testclient import TestClient
 
-from code_review.origin import OURS
+from code_review.origin import EXTERNAL, OURS
 from code_review.reviewer_mcp import PAGE, build_app, page
 from code_review.store import Store
 
@@ -15,6 +15,13 @@ def test_token_decides_the_review(tmp_path):
     for token, review in (("one", first), ("two", second)):
         store.add_session(review, token)
     store.end_session(store.add_session(first, "old"))
+    bug = {k: "t" for k in ("title", "location", "evidence", "impact", "fix")} | {"severity": "low"}
+    full, stranger = store.start_full("r", "master", "c"), store.create_review("r", 3, EXTERNAL)
+    store.submit(full, 1, "c", "s", [bug], [])
+    store.accept_risk(full, 1, "agt_1", "why")
+    store.start_round(stranger, "d")
+    store.add_session(full, "whole")
+    store.add_session(stranger, "stranger")
     app = build_app(store, 7810)
 
     with TestClient(app, base_url="http://127.0.0.1:7810") as http:
@@ -37,6 +44,11 @@ def test_token_decides_the_review(tmp_path):
         error, text = call("one", "get_review_context")
         assert not error and json.loads(text)["sha"] == "a"
         assert json.loads(call("two", "get_review_context")[1])["sha"] == "b"
+        known = json.loads(call("one", "get_review_context")[1])["accepted_risks"]
+        assert [(k["title"], k["reason"], "id" in k) for k in known] == [("t", "why", False)]
+        (known,) = json.loads(call("whole", "get_review_context")[1])["accepted_risks"]
+        assert known["id"] == "CR-001"
+        assert json.loads(call("stranger", "get_review_context")[1])["accepted_risks"] == []
         for bad in (None, "", "three", "old"):
             assert call(bad, "get_review_context")[0]
         error, text = call("one", "submit_review", round=1, sha="b", summary="s", findings=[], prior=[])

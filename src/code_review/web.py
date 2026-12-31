@@ -134,6 +134,18 @@ def build(service: Service) -> Starlette:
         body += "<h2>Reviews</h2>" + table(
             ["Review", "State", "Round", "Last activity"], reviews, "No reviews yet."
         )
+        accepted = [
+            [
+                escape(p.repo),
+                f'{r["id"]}: {escape(r["title"])}<p class="dim">{r["severity"]}, {escape(r["location"])}</p>',
+                f'{escape(r["reason"])}<p class="dim">{escape(r["agent"])}, {when(r["at"])}</p>',
+                button(f"/risks/{r['finding']}/reopen", "Reopen"),
+            ]
+            for p in service.config.projects
+            for r in service.store.accepted(p.repo)
+        ]
+        if accepted:
+            body += "<h2>Accepted risks</h2>" + table(["Repository", "Finding", "Reason", ""], accepted, "")
         body += "<h2>Review a whole repository</h2>" + start
         body += "<h2>Forgotten work</h2>" + forgotten()
         body += "<h2>Projects</h2>" + table(["Repository", "Merging", "Reviewer"], projects, "No projects.")
@@ -273,6 +285,13 @@ def build(service: Service) -> Starlette:
             return refuse("This incident is already closed.", 409)
         return RedirectResponse("/", 303)
 
+    def reopen(request: Request):
+        if not same_site(request):
+            return refuse("Use the button on the page.", 403)
+        if not service.store.reopen_risk(request.path_params["id"]):
+            return refuse("This risk isn't accepted any more.", 409)
+        return RedirectResponse("/", 303)
+
     return Starlette(
         routes=[
             Route("/", home),
@@ -282,6 +301,7 @@ def build(service: Service) -> Starlette:
             Route("/reviews/{id:int}", review),
             Route("/reviews/{id:int}/retry", retry, methods=["POST"]),
             Route("/reviews/{id:int}/continue", resume, methods=["POST"]),
+            Route("/risks/{id:int}/reopen", reopen, methods=["POST"]),
             Route("/incidents/{id:int}/accept", accept, methods=["POST"]),
         ],
         # Another site's name can be made to point here, and would then pass for this page's own.

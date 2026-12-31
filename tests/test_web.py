@@ -111,3 +111,15 @@ def test_start_full_review(web):
     assert web.post("/full", data=form | {"branch": "<i>"}, headers=HERE).status_code == 409
     for path in ("/", "/reviews/1"):
         assert "o/r master, full review" in web.get(path).text and "/pull/" not in web.get(path).text
+
+
+def test_an_accepted_risk_can_be_reopened(web):
+    store = web.w.store
+    review = store.start_full("o/r", "master", "a")
+    store.submit(review, 1, "a", "s", [BUG], [])
+    assert "Accepted risks" not in web.get("/").text
+    store.accept_risk(review, 1, "agt_1", "<b>why</b>")
+    assert "&lt;b&gt;why" in web.get("/").text and "accepted" in web.get(f"/reviews/{review}").text
+    assert web.post("/risks/1/reopen").status_code == 403 and store.accepted("o/r")
+    assert web.post("/risks/1/reopen", headers=HERE).status_code == 303 and not store.accepted("o/r")
+    assert web.post("/risks/1/reopen", headers=HERE).status_code == 409
