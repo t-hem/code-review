@@ -10,6 +10,7 @@ from test_service import BUG, git, w  # noqa: F401
 
 from code_review import hygiene
 from code_review.relay import parse
+from code_review.report import full
 
 HOST = socket.gethostname()
 OLD = str(int(time.time()) - 40 * hygiene.DAY)
@@ -164,7 +165,7 @@ def test_weekly_runs_once_when_due(w, home, monkeypatch):  # noqa: F811
     w.tick()
     now[0] = at("2027-01-10 22:01")
     w.service.weekly()
-    assert w.store.current_round(review)["number"] == 1  # nothing changed since
+    assert w.store.current_round(review)["number"] == 2  # again, though nothing changed
 
 
 def test_page_lists_and_releases(w, home):  # noqa: F811
@@ -218,6 +219,8 @@ def test_the_weekly_run_has_its_own_channel_and_names_accepted_risks(w, home, mo
     posts = w.outbox()
     assert not posts["o/r master full review 1"]["channel"]  # somebody asked for this one
     assert "accept risk r <finding> <reason>" in posts["o/r master full review 1"]["text"]
+    elsewhere = full("o/r", "demo", "abc", "changes_requested", "ok", [BUG], base="master")
+    assert "fixed in a PR" in elsewhere and "accept risk" not in elsewhere
 
     def accept(finding, reason="never happens here"):
         return w.service.command("agt_1", *parse(f"accept risk r {finding} {reason}"))

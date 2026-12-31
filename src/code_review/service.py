@@ -85,6 +85,9 @@ start to end instead of skimming every file, and say in the summary what you rea
 accepted_risks are known problems left alone on purpose. Don't report them again. If one no longer exists, resolve it in
 `prior`. If one is clearly worse than the reason given for accepting it, report that as a new finding.
 
+This code may have been reviewed before, even at this very commit. A review misses things, so don't take a part for sound
+because no finding names it.
+
 Report real defects only, each with evidence you checked, and not matters of taste. critical and high are for wrong
 results, data loss, security holes and crashes. One finding per cause. Check every earlier finding yourself and give it a
 disposition. Never quote a password, key, token or personal data; say where it is.
@@ -126,7 +129,8 @@ def _contained(what: str):
 
 
 def _people(accepted: list[dict]) -> list[str]:
-    """The agents who accepted these, to be shown by name."""
+    """The agents who accepted these, to be shown by name. Relay's IDs for agents start with agt_. A person's ID can be an
+    ordinary word, and replacing that would change the text around it."""
     return sorted({r["agent"] for r in accepted if r["agent"].startswith("agt_")})
 
 
@@ -258,7 +262,7 @@ class Service:
             name = f"{project.repo.split('/')[1]}-full-review-{review['id']}-{round_['number']}.md"
             accepted = self.store.accepted(project.repo)
             report = markdown(project.repo, None, round_["number"], *result, accepted)
-            said = full(project.repo, review["branch"], *result, accepted, self._last_week())
+            said = full(project.repo, review["branch"], *result, accepted, self._last_week(), project.base)
             people = _people(accepted)
             self._post(project, review, what, said, file=report, name=name, channel=channel, people=people)
         self._run("UPDATE rounds SET reported=1 WHERE id=?", round_["id"])
@@ -707,15 +711,11 @@ class Service:
                 log.exception("%s: the weekly full review did not start", project.repo)
 
     def _weekly_full(self, project: Project) -> None:
-        tip = self.trees.tip(project.repo, project.base)
-        last = self._one(
-            "SELECT o.* FROM rounds o JOIN reviews r ON r.id=o.review WHERE r.repo=? AND r.branch=? AND r.pr IS NULL"
-            " AND o.state<>'failed' ORDER BY o.number DESC LIMIT 1",
-            project.repo,
-            project.base,
-        )
-        if last is None or last["sha"] != tip:
-            self.start_full(project.repo, weekly=True)
+        """Also without new commits, since one review seldom finds everything."""
+        self.trees.tip(
+            project.repo, project.base
+        )  # raises if the branch isn't here yet, so that it is tried again
+        self.start_full(project.repo, weekly=True)
 
     def _last_week(self) -> float:
         """What was accepted after this is new in a weekly report."""
@@ -945,7 +945,9 @@ class Service:
             )
             number = int(finding[3:])
             if not full or not self.store.accept_risk(full["id"], number, agent, reason[:1000]):
-                return f"The full review of {project.repo} has no open finding {finding.upper()}."
+                return (
+                    f"The full review of {project.repo} {project.base} has no open finding {finding.upper()}."
+                )
             return (
                 f"{finding.upper()} of {project.repo} is an accepted risk now. Reviewers leave it alone, and "
                 f"{self.config.owner} sees it with your reason in the weekly report."

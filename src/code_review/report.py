@@ -110,8 +110,10 @@ def full(
     findings: list[dict],
     accepted: list[dict] = (),
     since: float = 0,
+    base: str = "",
 ) -> str:
-    """The Relay post about a review of a whole repository."""
+    """The Relay post about a review of a whole repository. Risks can only be accepted for its `base` branch, since every
+    branch numbers its findings from 1."""
     counts = [
         f"{n} {severity}"
         for severity in ("critical", "high", "medium", "low")
@@ -121,11 +123,14 @@ def full(
     short = short if len(short) <= 600 else short[:600] + "…"
     next_step = (
         "Please go through the attached findings and see that each one is fixed in a PR. The next full review checks them "
-        "again. To leave one alone on purpose, send me: "
-        f"accept risk {repo.split('/')[1]} <finding> <reason>"
+        "again."
         if findings
         else "Nothing to do."
     )
+    if findings and branch == base:
+        next_step += (
+            f" To leave one alone on purpose, send me: accept risk {repo.split('/')[1]} <finding> <reason>"
+        )
     lines = [
         f"Full review of {repo} {branch} at `{sha[:7]}`",
         f"Open findings: {', '.join(counts) or 'none'}",

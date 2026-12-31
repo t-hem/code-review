@@ -48,9 +48,12 @@ class Poster:
             return found
         agent = payload.get("agent")
         mention = f"@{await self._name(agent)}" if agent else await self._contact(payload)
-        for person in payload.get("people", []):
-            payload = payload | {"text": payload["text"].replace(person, await self._name(person))}
-        text = " ".join(part for part in (mention, payload["text"]) if part)
+        said = payload["text"]
+        if names := {person: await self._name(person) for person in payload.get("people", [])}:
+            # One ID may begin another, so the longest is tried first and nothing is replaced twice.
+            ids = "|".join(re.escape(person) for person in sorted(names, key=len, reverse=True))
+            said = re.sub(ids, lambda found: names[found[0]], said)
+        text = " ".join(part for part in (mention, said) if part)
         arguments = {"channel": channel, "message": f"{text}\n{marker}"}
         if payload.get("file"):
             try:
