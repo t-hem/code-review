@@ -19,7 +19,7 @@ from .origin import OURS, origin
 from .outbox import Outbox
 from .report import comment, full, incident, markdown, people, post
 from .reviewer_mcp import READ, REPORT
-from .store import Refused, Store
+from .store import PAUSE_AT, Store
 from .switchboard import Busy, Switchboard, Unknown
 from .weekly import Weekly, last_week
 
@@ -35,7 +35,6 @@ IDLE_LIMIT = 24 * 3600
 SAY_WAITING_AFTER = 3600  # how long a round may find no reviewer before we say so
 FINISHED = ("clear", "changes_requested", "failed")
 TELL_OWNER_AT = 3  # unsuccessful rounds
-PAUSE_AT = 6
 MAX_SESSIONS = 10
 EXTERNAL_AT_ONCE = 3  # of these, how many may be working on other people's code
 
@@ -245,7 +244,7 @@ class Service:
         current = self.store.current_round(review["id"])
         if current and current["state"] in FINISHED and not current["reported"]:
             self._report(project, review, current)  # first, since a new push may already be here
-        if current and current["sha"] != head and self.paused(review["id"]):
+        if current and current["sha"] != head and self.store.paused(review["id"]):
             return
         new = current is None or current["sha"] != head
         if new and review["origin"] != OURS and self._external_today() >= self.config.external_per_day:
@@ -338,13 +337,6 @@ class Service:
             "application": project.application,
         }
         self.outbox.add(f"incident {number}", "relay", payload)
-
-    def accept(self, incident: int) -> bool:
-        done = self.store.db.execute(
-            "UPDATE incidents SET state='accepted', closed=? WHERE id=? AND state='open'",
-            (time.time(), incident),
-        )
-        return bool(done.rowcount)
 
     # -- reviewing ----------------------------------------------------------------------------
 
@@ -613,7 +605,7 @@ class Service:
                 review["origin"],
                 project.merge,
                 [f for f in findings if f["id"] in self.store.unanswered(review["id"])],
-                self.config.owner if self.paused(review["id"]) else "",
+                self.config.owner if self.store.paused(review["id"]) else "",
             )
             # A stranger's code may have shaped the report, and agents read Relay. So it stays on GitHub.
             name = f"{repo.split('/')[1]}-pr-{pr}-round-{number}.md"
@@ -666,11 +658,6 @@ class Service:
             OURS,
             time.time() - 24 * 3600,
         )["n"]
-
-    def paused(self, review: int) -> bool:
-        """Only for our own PRs. Someone else's are held back by the daily limit."""
-        ours = self._one("SELECT 1 FROM reviews WHERE id=? AND origin=? AND pr IS NOT NULL", review, OURS)
-        return bool(ours) and self.store.unsuccessful(review) >= PAUSE_AT
 
     def _merge(self, project: Project, review, round_) -> None:
         repo, pr, sha = project.repo, review["pr"], round_["sha"]
@@ -740,117 +727,6 @@ class Service:
         self._run("UPDATE reviews SET state=? WHERE id=?", state, review["id"])
         self.trees.remove(review["id"])
 
-    # -- commands from agents -----------------------------------------------------------------
-
-    def command(self, agent: str, name: str, repo: str, rest: str) -> str:
-        """One of the commands in `relay`, already known to come from this agent. Returns the answer for it."""
-        if name == "accept":
-            if agent != self.config.owner:
-                return f"Only {self.config.owner} can accept a change that skipped review."
-            return (
-                f"Incident {rest} is closed."
-                if self.accept(int(rest))
-                else f"There is no open incident {rest}."
-            )
-        if name == "retain" and repo.lower() == "codespace":
-            space, *days = rest.split()
-            if len(days) != 1 or not days[0].isdecimal():
-                return "Say for how many days: retain codespace <name> <days>"
-            return self.account.retain(space, int(days[0]), agent)
-        project = next(
-            (
-                p
-                for p in self.config.projects
-                if repo.lower() in (p.repo.lower(), p.repo.split("/")[1].lower())
-            ),
-            None,
-        )
-        if project is None:
-            return f"I don't review {repo}. I review: " + ", ".join(p.repo for p in self.config.projects)
-        if name == "continue":
-            if agent != self.config.owner:
-                return f"Only {self.config.owner} can allow more rounds."
-            found = self._one("SELECT id FROM reviews WHERE repo=? AND pr=?", project.repo, int(rest))
-            if not found or not self.paused(found["id"]):
-                return f"{project.repo} #{rest} isn't paused."
-            self.store.resume(found["id"])
-            return (
-                f"{project.repo} #{rest} is reviewed again from its next push, or now if it already has one."
-            )
-        if name in ("explain", "later"):
-            return self._answer(project, agent, name == "later", *rest.split(maxsplit=2))
-        if name == "accept risk":
-            finding, reason = rest.split(maxsplit=1)
-            full = self._one(
-                "SELECT id FROM reviews WHERE repo=? AND branch=? AND pr IS NULL", project.repo, project.base
-            )
-            number = int(finding[3:])
-            if not full or not self.store.accept_risk(full["id"], number, agent, reason[:1000]):
-                return (
-                    f"The full review of {project.repo} {project.base} has no open finding {finding.upper()}."
-                )
-            return (
-                f"{finding.upper()} of {project.repo} is an accepted risk now. Reviewers leave it alone, and "
-                f"{self.config.owner} sees it with your reason in the weekly report."
-            )
-        if name == "register":
-            if self.github.pull(project.repo, int(rest))["state"] != "open":
-                return f"{project.repo} #{rest} isn't open."
-            known = self._one("SELECT agent FROM authors WHERE repo=? AND pr=?", project.repo, int(rest))
-            if known and known["agent"] != agent:
-                return f"{project.repo} #{rest} already belongs to {known['agent']}."
-            self._run("INSERT OR IGNORE INTO authors VALUES(?,?,?)", project.repo, int(rest), agent)
-            return f"You will hear about {project.repo} #{rest}."
-        if name == "retain":
-            return self.weekly.retain(project, rest, agent)
-        branch, _, title = rest.partition(" ")
-        if branch == project.base:
-            return f"Push your work to its own branch, not {project.base}."
-        try:
-            number = self.github.open_pull(project.repo, branch, project.base, title or branch, "")["number"]
-        except httpx.HTTPStatusError as error:
-            if error.response.status_code != 422:
-                raise
-            known = [p for p in self.github.pulls(project.repo) if p["head"].get("ref") == branch]
-            if known:  # asked before, or opened by hand
-                return self.command(agent, "register", repo, str(known[0]["number"]))
-            return f"GitHub refused. Is {branch} pushed, and does it have commits that {project.base} lacks?"
-        self._run("INSERT OR REPLACE INTO authors VALUES(?,?,?)", project.repo, number, agent)
-        return f"Opened https://github.com/{project.repo}/pull/{number}. The review starts by itself. Don't merge it."
-
-    def _answer(self, project: Project, agent: str, later: bool, pr: str, finding: str, reason: str) -> str:
-        subject, finding = f"{project.repo} #{pr}", finding.upper()
-        review = self._one(
-            "SELECT * FROM reviews WHERE repo=? AND pr=? AND origin=? AND state='open'",
-            project.repo,
-            int(pr),
-            OURS,
-        )
-        if not review:
-            return f"I'm not reviewing {subject}."
-        author = self._one("SELECT agent FROM authors WHERE repo=? AND pr=?", project.repo, int(pr))
-        if agent != self.config.owner and (author is None or author["agent"] != agent):
-            return f"Only the author of {subject} can answer its findings." + (
-                "" if author else f" If it is yours, send me: register {project.repo.split('/')[1]}#{pr}"
-            )
-        if not later and self.paused(review["id"]):
-            return f"{subject} had too many rounds without passing, so it waits for {self.config.owner}."
-        try:
-            left = self.store.answer(review["id"], int(finding[3:]), later, agent, reason[:4000])
-        except Refused as error:
-            return str(error)
-        done = f"{finding} of {subject} is " + (
-            "left for later. It moves to the project's full review when the PR merges."
-            if later
-            else "answered."
-        )
-        if left:
-            return f"{done} These still need a fix or an answer: {', '.join(left)}."
-        judged = self.store.current_round(review["id"])["state"] == "reviewing"
-        return f"{done} " + (
-            "The reviewer now judges your explanation." if judged else "Nothing holds the PR any more."
-        )
-
     # -- helpers ------------------------------------------------------------------------------
 
     def _post(
@@ -867,14 +743,9 @@ class Service:
     ) -> None:
         """Queue a Relay post. `file` is the text of an attachment called `name`. Without a `channel` it goes to the usual
         one. `people` are IDs in the text to replace by names."""
-        author = (
-            self._one("SELECT agent FROM authors WHERE repo=? AND pr=?", project.repo, review["pr"])
-            if to_author
-            else None
-        )
         payload = {
             "text": text,
-            "agent": author["agent"] if author else None,
+            "agent": self.store.author(project.repo, review["pr"]) if to_author else None,
             "application": project.application,
         }
         extra = {"file": file, "name": name, "channel": channel, "people": list(people)}

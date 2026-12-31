@@ -11,7 +11,7 @@ MEDIUM = {**BUG, "severity": "medium", "kind": "quality", "title": "patched agai
 
 
 def ask(w, line, agent="agt_1"):  # noqa: F811
-    return w.service.command(agent, *parse(line))
+    return w.command(agent, *parse(line))
 
 
 def reviewed(w, *findings):  # noqa: F811

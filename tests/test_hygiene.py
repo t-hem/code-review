@@ -111,11 +111,11 @@ def test_forgotten_work_is_listed_and_kept_branches_are_not(w, home):  # noqa: F
     assert "away can't be reached" in text and "retain r <branch>" in text
 
     assert parse("retain r demo") == ("retain", "r", "demo")
-    assert "leaves demo alone" in w.service.command("agt_1", "retain", "r", "demo")
-    assert "leaves stale alone" in w.service.command("agt_1", "retain", "r", "stale")
-    assert "leaves stash alone" in w.service.command("agt_1", "retain", "r", "stash")
-    assert f"leaves {loose} alone" in w.service.command("agt_1", "retain", "r", loose)
-    assert "know no branch" in w.service.command("agt_1", "retain", "r", "nope")
+    assert "leaves demo alone" in w.command("agt_1", "retain", "r", "demo")
+    assert "leaves stale alone" in w.command("agt_1", "retain", "r", "stale")
+    assert "leaves stash alone" in w.command("agt_1", "retain", "r", "stash")
+    assert f"leaves {loose} alone" in w.command("agt_1", "retain", "r", loose)
+    assert "know no branch" in w.command("agt_1", "retain", "r", "nope")
     w.service.weekly.checkup("two")
     left = names(w)
     assert not [k for k in left if k[2] in ("stash", loose)]
@@ -180,7 +180,7 @@ def test_page_lists_and_releases(w, home):  # noqa: F811
     assert web.post("/checkup", headers=here).status_code == 303
     w.service.weekly.run()
     assert "branch lost" in web.get("/").text and "away can" in web.get("/").text
-    w.service.command("agt_1", "retain", "r", "demo")
+    w.command("agt_1", "retain", "r", "demo")
     assert "Stop keeping" in web.get("/").text
     web.post("/retained/1/stop", headers=here)
     assert "Stop keeping" not in web.get("/").text
@@ -223,7 +223,7 @@ def test_the_weekly_run_has_its_own_channel_and_names_accepted_risks(w, home, mo
     assert "fixed in a PR" in elsewhere and "accept risk" not in elsewhere
 
     def accept(finding, reason="never happens here"):
-        return w.service.command("agt_1", *parse(f"accept risk r {finding} {reason}"))
+        return w.command("agt_1", *parse(f"accept risk r {finding} {reason}"))
 
     assert "accepted risk now" in accept("cr-001") and "no open finding CR-001" in accept("CR-001")
     assert parse("accept risk r CR-001") is None

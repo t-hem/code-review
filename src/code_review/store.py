@@ -10,6 +10,7 @@ from .origin import OURS
 SEVERITIES = ("critical", "high", "medium", "low")
 BLOCKING = ("critical", "high")
 HOLDING = (*BLOCKING, "medium")  # in our own pull requests, where a medium one waits for an answer
+PAUSE_AT = 6  # unsuccessful rounds, after which our own pull request waits for the owner
 DISPOSITIONS = ("resolved", "still_open", "withdrawn")
 
 FIRST = """
@@ -132,6 +133,30 @@ class Store:
             "INSERT INTO reviews(repo,pr,origin,created) VALUES(?,?,?,?)", (repo, pr, origin, time.time())
         ).lastrowid
 
+    def review_of(self, repo: str, pr: int) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM reviews WHERE repo=? AND pr=?", (repo, pr)).fetchone()
+
+    def full_review_of(self, repo: str, branch: str) -> sqlite3.Row | None:
+        return self.db.execute(
+            "SELECT * FROM reviews WHERE repo=? AND branch=? AND pr IS NULL", (repo, branch)
+        ).fetchone()
+
+    def author(self, repo: str, pr: int | None) -> str | None:
+        """The agent that hears about a pull request."""
+        row = self.db.execute("SELECT agent FROM authors WHERE repo=? AND pr=?", (repo, pr)).fetchone()
+        return row["agent"] if row else None
+
+    def set_author(self, repo: str, pr: int, agent: str) -> None:
+        self.db.execute("INSERT OR REPLACE INTO authors VALUES(?,?,?)", (repo, pr, agent))
+
+    def accept_incident(self, incident: int) -> bool:
+        """Close it, since the owner is fine with the change. False if it isn't open."""
+        done = self.db.execute(
+            "UPDATE incidents SET state='accepted', closed=? WHERE id=? AND state='open'",
+            (time.time(), incident),
+        )
+        return bool(done.rowcount)
+
     def start_round(self, review: int, sha: str, base: str | None = None, again: bool = False) -> int:
         """Begin reviewing a commit and return the round's number. The commit under review again changes nothing,
         unless `again` asks for a new look at it. An older commit that came back gets a new round."""
@@ -155,9 +180,7 @@ class Store:
         """Begin a full review of a branch and return the review, or None if one is under way. A branch has one
         lasting full review, so that each run has to say what became of the findings still open."""
         with self._transaction():
-            row = self.db.execute(
-                "SELECT * FROM reviews WHERE repo=? AND branch=? AND pr IS NULL", (repo, branch)
-            ).fetchone()
+            row = self.full_review_of(repo, branch)
             if row and row["state"] == "open":
                 return None
             if row:
@@ -195,6 +218,12 @@ class Store:
             " WHERE r.id=? AND o.state='changes_requested' AND o.number>r.resumed",
             (review,),
         ).fetchone()[0]
+
+    def paused(self, review: int) -> bool:
+        """Only for our own pull requests. Someone else's are held back by the daily limit."""
+        row = self.db.execute("SELECT origin, pr FROM reviews WHERE id=?", (review,)).fetchone()
+        ours = row and row["origin"] == OURS and row["pr"] is not None
+        return bool(ours) and self.unsuccessful(review) >= PAUSE_AT
 
     def resume(self, review: int) -> None:
         self.db.execute(
@@ -299,9 +328,7 @@ class Store:
             left = self.left_for_later(review)
             if not left:
                 return []
-            row = self.db.execute(
-                "SELECT id FROM reviews WHERE repo=? AND branch=? AND pr IS NULL", (repo, base)
-            ).fetchone()
+            row = self.full_review_of(repo, base)
             whole = (
                 row["id"]
                 if row

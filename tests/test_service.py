@@ -12,6 +12,7 @@ from relay_client import ToolResult
 
 from code_review import checkouts, packages
 from code_review.checkouts import Checkouts
+from code_review.commands import Commands
 from code_review.config import Config, Project
 from code_review.github import NotMergeable
 from code_review.relay import answer, parse
@@ -146,7 +147,8 @@ def w(tmp_path):
         config = Config("7", [Project("o/r", "App")], {"me"}, "boss", data=tmp_path / "data")
         world.store = Store(str(tmp_path / "t.db"))
         trees = Checkouts(tmp_path / "data", lambda repo: None, url=str(origin))
-        world.service = Service(config, world.store, world.github, world.board, trees)
+        world.service = made = Service(config, world.store, world.github, world.board, trees)
+        world.command = Commands(config, world.store, world.github, made.weekly, made.account).run
 
     def outbox(kind="relay"):
         rows = world.store.db.execute("SELECT * FROM outbox WHERE kind=? ORDER BY rowid", (kind,))
@@ -165,7 +167,7 @@ def w(tmp_path):
 def test_whole_cycle(w):
     first = w.commit("fix", "b.txt", "bug\n")
     w.github.add(1, "fix")
-    w.service.command("agt_1", "register", "r", "1")
+    w.command("agt_1", "register", "r", "1")
     w.tick()
     w.tick()
     assert w.board.launches == 1 and w.github.checks == [first]
@@ -218,7 +220,7 @@ def test_someone_elses_pr_is_only_announced_by_default(w, who):
     for text in "23":
         w.tick()
         w.commit("fix", "b.txt", text)
-    w.service.command("agt_1", "register", "r", "1")
+    w.command("agt_1", "register", "r", "1")
     w.tick()
     assert not w.board.tasks and not w.github.merges and not w.github.checks
     assert list(w.outbox()) == ["o/r#1 external"] and w.outbox()["o/r#1 external"]["agent"] is None
@@ -230,7 +232,7 @@ def test_someone_elses_pr_is_reviewed_without_a_shell_and_never_merged(w):
     first = w.commit("fix", "b.txt", "1")
     git(w.origin, "update-ref", "refs/pull/1/head", first)
     w.github.add(1, "fix", login="stranger", fork=True)
-    w.service.command("agt_1", "register", "r", "1")
+    w.command("agt_1", "register", "r", "1")
     w.tick()
     (task,) = w.board.tasks.values()
     assert task["harness"] == "pi" and "read_file" in task["tools"]
@@ -436,9 +438,9 @@ def test_open_for_a_branch_that_has_a_pr(w):
         )
 
     w.github.open_pull = refuse
-    assert "You will hear about o/r #1" in w.service.command("agt_1", "open", "r", "fix Title")
-    assert "belongs to agt_1" in w.service.command("agt_2", "open", "r", "fix Title")
-    assert "GitHub refused" in w.service.command("agt_1", "open", "r", "other Title")
+    assert "You will hear about o/r #1" in w.command("agt_1", "open", "r", "fix Title")
+    assert "belongs to agt_1" in w.command("agt_2", "open", "r", "fix Title")
+    assert "GitHub refused" in w.command("agt_1", "open", "r", "other Title")
 
 
 def incidents(w):
@@ -456,9 +458,9 @@ def test_direct_push_opens_one_incident(w):
     assert [[c["sha"] for c in found] for found in incidents(w)] == [[first, second]]
     post = w.outbox()["incident 1"]
     assert post["application"] == "App" and "agent" not in post and first[:7] in post["text"]
-    assert "Only boss" in w.service.command("agt_1", "accept", "", "1")
-    assert "is closed" in w.service.command("boss", "accept", "", "1")
-    assert "no open incident" in w.service.command("boss", "accept", "", "1")
+    assert "Only boss" in w.command("agt_1", "accept", "", "1")
+    assert "is closed" in w.command("boss", "accept", "", "1")
+    assert "no open incident" in w.command("boss", "accept", "", "1")
 
 
 def test_merges_by_the_service_are_no_incident(w):
@@ -623,9 +625,9 @@ def test_many_rounds_call_the_owner_and_then_wait_for_the_owner(w):
     w.restart()
     w.tick()
     assert w.store.current_round(1)["number"] == 6
-    assert "Only boss" in w.service.command("agt_1", "continue", "r", "1")
-    assert "reviewed again" in w.service.command("boss", "continue", "r", "1")
-    assert "isn't paused" in w.service.command("boss", "continue", "r", "1")
+    assert "Only boss" in w.command("agt_1", "continue", "r", "1")
+    assert "reviewed again" in w.command("boss", "continue", "r", "1")
+    assert "isn't paused" in w.command("boss", "continue", "r", "1")
     w.tick()
     assert w.store.current_round(1)["number"] == 7
 
