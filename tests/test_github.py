@@ -99,3 +99,12 @@ def test_only_our_own_comment_counts():
     api, _ = github({("GET", "/issues/1/comments"): (200, comments)})
     assert api.find_comment("o/r", 1, "<!-- k -->") == 2
     assert api.find_comment("o/r", 1, "<!-- other -->") is None
+
+
+@pytest.mark.parametrize(
+    ("passed", "conclusion"), [(True, "success"), (False, "failure"), (None, "cancelled")]
+)
+def test_how_a_check_ends(passed, conclusion):
+    api, fake = github({("PATCH", "/check-runs/3"): (200, {})})
+    api.finish_check("o/r", 3, passed, "t", "s")
+    assert fake.seen[-1][2]["conclusion"] == conclusion and fake.seen[-1][2]["status"] == "completed"

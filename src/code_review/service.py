@@ -30,6 +30,7 @@ REMIND_AFTER = (
 ROUND_LIMIT = 45 * 60  # seconds a reviewer gets for one round
 FULL_REMIND_AFTER, FULL_LIMIT = 60 * 60, 2 * 3600  # the same for a whole repository
 IDLE_LIMIT = 24 * 3600
+SAY_WAITING_AFTER = 3600  # how long a round may find no reviewer before we say so
 FINISHED = ("clear", "changes_requested", "failed")
 TELL_OWNER_AT = 3  # unsuccessful rounds
 PAUSE_AT = 6
@@ -126,6 +127,8 @@ class Service:
         if config.weekly:
             hygiene.last_due(config.weekly, time.time())  # refuses to start with a schedule it can't read
         self.checkup_wanted, self._weekly_again = False, 0.0
+        # By round: the session that a workspace was prepared for, and what `_place` returned.
+        self._ready: dict[int, tuple[int, pathlib.Path, str]] = {}
 
     def tick(self) -> None:
         for project in self.config.projects:
@@ -147,6 +150,7 @@ class Service:
         ):
             with _contained(f"{project.repo} {review['branch']}"):
                 self._full(project, review)
+        self._cancel_checks(project)
         self._guard(project)
 
     def _pull(self, project: Project, pull: dict) -> None:
@@ -305,7 +309,8 @@ class Service:
         elif session["session"] and not round_["asked"]:
             where = trouble = ""
             if review["origin"] == OURS:
-                tree, trouble = self._place(project, review, round_)
+                tree, trouble = self._prepared(project, review, round_, session)
+                self._ready[round_["id"]] = (session["id"], tree, trouble)
                 where = f", in a new clone at {tree}"
             text = (
                 f"Round {round_['number']}: the pull request is now at {round_['sha']}{where}. "
@@ -367,10 +372,18 @@ class Service:
                 )
         return tree, ""
 
+    def _prepared(self, project: Project, review, round_, session) -> tuple[pathlib.Path, str]:
+        """What `_place` made for this reviewer before, if Switchboard didn't take the request then. Installing again on
+        every pass would be a waste, and the reviewer may be at work in there if only the answer was lost."""
+        known = self._ready.get(round_["id"])
+        if session and known and known[0] == session["id"]:
+            return known[1:]
+        return self._place(project, review, round_)
+
     def _launch(self, project: Project, review, round_, session) -> None:
-        sandbox = {}
+        sandbox, ready = {}, None
         if review["origin"] == OURS:
-            tree, trouble = self._place(project, review, round_)
+            tree, trouble = ready = self._prepared(project, review, round_, session)
             rules = RULES if review["pr"] else FULL_RULES
             prompt = rules.format(tree=tree, base=round_["base"])
             if project.sandbox:
@@ -390,6 +403,8 @@ class Service:
             made = self.store.add_session(review["id"], secrets.token_urlsafe(32))
             session = self._one("SELECT * FROM sessions WHERE id=?", made)
             self._run("UPDATE rounds SET attempts=attempts+1, asked=NULL WHERE id=?", round_["id"])
+        if ready:
+            self._ready[round_["id"]] = (session["id"], *ready)
         # The same key on every try, so that a launch we never heard back from is found and not repeated.
         key = f"session-{session['id']}-{session['token'][:8]}"
         try:
@@ -417,7 +432,11 @@ class Service:
             )
         except (Busy, Unknown, httpx.ConnectError) as error:
             log.info("%s %s: not launched yet: %s", project.repo, review["pr"] or review["branch"], error)
+            self._say_waiting(project, review, round_)
             return
+        except httpx.HTTPStatusError:
+            self._say_waiting(project, review, round_)
+            raise
         self._run(
             "UPDATE sessions SET task=?,session=?,state='active' WHERE id=?",
             task["id"],
@@ -426,7 +445,17 @@ class Service:
         )
         self._asked(session, round_)
 
+    def _say_waiting(self, project: Project, review, round_) -> None:
+        if time.time() - round_["created"] > SAY_WAITING_AFTER:
+            subject = f"#{review['pr']}" if review["pr"] else review["branch"]
+            text = (
+                f"{project.repo} {subject}: round {round_['number']} is still waiting for a reviewer, because Switchboard "
+                "doesn't start one. I keep trying, so the PR needs no new push."
+            )
+            self._post(project, review, f"waiting r{round_['number']}", text)
+
     def _asked(self, session, round_) -> None:
+        self._ready.pop(round_["id"], None)
         now = time.time()
         self._run("UPDATE rounds SET asked=? WHERE id=?", now, round_["id"])
         self._run("UPDATE sessions SET used=? WHERE id=?", now, session["id"])
@@ -508,6 +537,20 @@ class Service:
         self.outbox.add(f"check {repo}#{pr} r{number}", "check", check)
         self._run("UPDATE rounds SET reported=1 WHERE id=?", round_["id"])
 
+    def _cancel_checks(self, project: Project) -> None:
+        """End the checks on GitHub that no result will end: of a commit replaced during its review, and of a pull request
+        closed before the result. If that one is opened again, it gets a new check."""
+        for round_ in self._all(
+            "SELECT o.id, o.check_id FROM rounds o JOIN reviews r ON r.id=o.review WHERE r.repo=?"
+            " AND o.check_id IS NOT NULL AND o.reported=0 AND (o.state='superseded' OR r.state<>'open')",
+            project.repo,
+        ):
+            why = "A newer commit replaced this one, or the PR was closed."
+            check = {"repo": project.repo, "check": round_["check_id"], "passed": None}
+            check |= {"title": "Cancelled", "summary": why}
+            self.outbox.add(f"check {round_['check_id']} cancelled", "check", check)
+            self._run("UPDATE rounds SET check_id=NULL WHERE id=?", round_["id"])
+
     def _escalate(self, project: Project, review, number: int) -> None:
         tries, pr = self.store.unsuccessful(review["id"]), f"{project.repo} #{review['pr']}"
         if tries == TELL_OWNER_AT:
@@ -548,6 +591,7 @@ class Service:
             return
         if not self.github.others_pass(repo, sha):
             return
+        self.trees.fetch(repo)  # another merge in this same pass may have changed the base
         base = self.trees.tip(repo, project.base)
         if self.trees.overlap(repo, sha, round_["base"], base):
             log.info("%s #%s: %s changed the same files, so it is reviewed again", repo, pr, project.base)
@@ -615,27 +659,31 @@ class Service:
         if due is None or now - due > hygiene.DAY or now < self._weekly_again:
             return
         name = time.strftime("%Y-%m-%d", time.localtime(due))
-        if self._one("SELECT count(*) AS n FROM checkups WHERE due=?", name)["n"] >= len(
-            self.config.projects
-        ):
+        checked = {r["repo"] for r in self._all("SELECT repo FROM checkups WHERE due=?", name)}
+        started = {r["repo"] for r in self._all("SELECT repo FROM weekly_full WHERE due=?", name)}
+        unchecked = [p for p in self.config.projects if p.repo not in checked]
+        unstarted = [p for p in self.config.projects if p.full_weekly and p.repo not in started]
+        if not unchecked and not unstarted:
             return
         self._weekly_again = now + 600  # for what fails now
-        self.checkup(name)
-        for project in self.config.projects:
-            if project.full_weekly:
-                try:
-                    self._weekly_full(project)
-                except Exception:
-                    log.exception("%s: the weekly full review did not start", project.repo)
+        if unchecked:
+            self.checkup(name)
+        for project in unstarted:
+            try:
+                self._weekly_full(project)
+                self._run("INSERT OR IGNORE INTO weekly_full VALUES(?,?)", project.repo, name)
+            except Exception:
+                log.exception("%s: the weekly full review did not start", project.repo)
 
     def _weekly_full(self, project: Project) -> None:
+        tip = self.trees.tip(project.repo, project.base)
         last = self._one(
             "SELECT o.* FROM rounds o JOIN reviews r ON r.id=o.review WHERE r.repo=? AND r.branch=? AND r.pr IS NULL"
             " AND o.state<>'failed' ORDER BY o.number DESC LIMIT 1",
             project.repo,
             project.base,
         )
-        if last is None or last["sha"] != self.trees.tip(project.repo, project.base):
+        if last is None or last["sha"] != tip:
             self.start_full(project.repo)
 
     def watch_account(self) -> None:

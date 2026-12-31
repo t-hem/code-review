@@ -76,9 +76,9 @@ def build(store: Store, port: int, trees: Checkouts | None = None) -> FastMCP:
 
     @server.tool()
     def submit_review(
-        ctx: Context, sha: str, summary: str, findings: list[Finding], prior: list[Prior]
+        ctx: Context, round: int, sha: str, summary: str, findings: list[Finding], prior: list[Prior]
     ) -> dict:
-        """Report the result for one commit. Call it once per round.
+        """Report the result of one round. Call it once per round, with the round and sha from get_review_context.
 
         `findings` holds new findings only; the service numbers them. `prior` gives every earlier open finding, by
         its ID, a disposition and a note saying what you checked. Repeating the same call is safe.
@@ -86,6 +86,7 @@ def build(store: Store, port: int, trees: Checkouts | None = None) -> FastMCP:
         try:
             return store.submit(
                 review_of(ctx),
+                round,
                 sha,
                 summary,
                 [f.model_dump() for f in findings],

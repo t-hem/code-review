@@ -33,9 +33,9 @@ def test_origin():
 
 def test_external_never_merges(store):
     review = store.create_review("r", 1, EXTERNAL)
-    for sha in ("a", "b"):
+    for number, sha in enumerate(("a", "b"), 1):
         store.start_round(review, sha)
-        assert store.submit(review, sha, "fine", [], [])["verdict"] == "clear"
+        assert store.submit(review, number, sha, "fine", [], [])["verdict"] == "clear"
         assert not store.may_merge(review, sha)
     with pytest.raises(sqlite3.IntegrityError):
         store.db.execute("UPDATE reviews SET origin='ours'")
@@ -44,17 +44,17 @@ def test_external_never_merges(store):
 def test_fix_keeps_the_finding_id(store):
     review = store.create_review("r", 1, OURS)
     store.start_round(review, "a")
-    first = store.submit(review, "a", "s", [HIGH, LOW], [])
+    first = store.submit(review, 1, "a", "s", [HIGH, LOW], [])
     assert first["verdict"] == "changes_requested" and first["new"] == ["CR-001", "CR-002"]
     assert not store.may_merge(review, "a")
     assert store.start_round(review, "b") == 2
     with pytest.raises(Refused, match="CR-001, CR-002"):
-        store.submit(review, "b", "s", [], [])
+        store.submit(review, 2, "b", "s", [], [])
     prior = [
         {"id": "CR-001", "disposition": "resolved", "note": "n"},
         {"id": "CR-002", "disposition": "still_open", "note": "n"},
     ]
-    assert store.submit(review, "b", "s", [], prior)["verdict"] == "clear"
+    assert store.submit(review, 2, "b", "s", [], prior)["verdict"] == "clear"
     assert [f["id"] for f in store.open_findings(review)] == ["CR-002"]
     assert (
         store.may_merge(review, "b") and not store.may_merge(review, "a") and not store.may_merge(review, "c")
@@ -66,14 +66,14 @@ def test_push_during_review(store):
     store.start_round(review, "a")
     store.start_round(review, "b")
     with pytest.raises(Refused, match="replaced"):
-        store.submit(review, "a", "s", [], [])
+        store.submit(review, 1, "a", "s", [], [])
     assert not store.may_merge(review, "a") and not store.may_merge(review, "b")
 
 
 def test_new_push_after_clear_needs_review(store):
     review = store.create_review("r", 1, OURS)
     store.start_round(review, "a")
-    store.submit(review, "a", "s", [], [])
+    store.submit(review, 1, "a", "s", [], [])
     store.start_round(review, "b")
     assert not store.may_merge(review, "a") and not store.may_merge(review, "b")
 
@@ -81,15 +81,29 @@ def test_new_push_after_clear_needs_review(store):
 def test_repeats(store):
     review = store.create_review("r", 1, OURS)
     assert store.start_round(review, "a") == store.start_round(review, "a") == 1
-    assert store.submit(review, "a", "s", [HIGH], []) == store.submit(review, "a", "s", [HIGH], [])
+    assert store.submit(review, 1, "a", "s", [HIGH], []) == store.submit(review, 1, "a", "s", [HIGH], [])
     with pytest.raises(Refused, match="different"):
-        store.submit(review, "a", "s", [], [])
+        store.submit(review, 1, "a", "s", [], [])
+
+
+def test_a_late_repeat_does_not_answer_a_new_round_on_the_same_commit(store):
+    review = store.create_review("r", 1, OURS)
+    store.start_round(review, "a", "base")
+    first = store.submit(review, 1, "a", "s", [], [])
+    store.start_round(review, "a", "newer base", again=True)
+    assert store.submit(review, 1, "a", "s", [], []) == first
+    assert store.current_round(review)["state"] == "reviewing" and not store.may_merge(review, "a")
+    with pytest.raises(Refused, match="round 2 is about a"):
+        store.submit(review, 2, "b", "s", [], [])
+    with pytest.raises(Refused, match="no round 3"):
+        store.submit(review, 3, "a", "s", [], [])
+    assert store.submit(review, 2, "a", "s", [], [])["round"] == 2 and store.may_merge(review, "a")
 
 
 def test_manual_review_never_merges(store):
     review = store.create_review("r", None, OURS)
     store.start_round(review, "a")
-    store.submit(review, "a", "s", [], [])
+    store.submit(review, 1, "a", "s", [], [])
     assert not store.may_merge(review, "a")
 
 

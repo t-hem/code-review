@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS incidents(
 CREATE TABLE IF NOT EXISTS checkups(
   id INTEGER PRIMARY KEY, repo TEXT NOT NULL, due TEXT NOT NULL, at REAL NOT NULL, result TEXT NOT NULL,
   UNIQUE(repo, due));
+CREATE TABLE IF NOT EXISTS weekly_full(repo TEXT NOT NULL, due TEXT NOT NULL, PRIMARY KEY(repo, due));
 CREATE TABLE IF NOT EXISTS retained(
   id INTEGER PRIMARY KEY, repo TEXT NOT NULL, branch TEXT NOT NULL, sha TEXT NOT NULL, agent TEXT NOT NULL,
   at REAL NOT NULL, UNIQUE(repo, branch, sha));
@@ -172,23 +173,30 @@ class Store:
             "SELECT * FROM rounds WHERE review=? ORDER BY number DESC LIMIT 1", (review,)
         ).fetchone()
 
-    def submit(self, review: int, sha: str, summary: str, findings: list[dict], prior: list[dict]) -> dict:
-        """Save one round's result. Repeating the same submission returns the same answer."""
+    def submit(
+        self, review: int, number: int, sha: str, summary: str, findings: list[dict], prior: list[dict]
+    ) -> dict:
+        """Save one round's result. Repeating the same submission returns the same answer. It names the round, since
+        the same commit gets another one when its base changed, and a late repeat must not answer that."""
         submission = json.dumps([summary, findings, prior], sort_keys=True)
         with self._transaction():
             row = self.db.execute(
-                "SELECT * FROM rounds WHERE review=? AND sha=? ORDER BY number DESC LIMIT 1", (review, sha)
+                "SELECT * FROM rounds WHERE review=? AND number=?", (review, number)
             ).fetchone()
             if row is None:
+                raise Refused(f"There is no round {number}. Call get_review_context for the current one.")
+            if row["sha"] != sha:
                 raise Refused(
-                    f"{sha} is not a commit under review. Call get_review_context for the current one."
+                    f"round {number} is about {row['sha']}, not {sha}. Call get_review_context for the current one."
                 )
             if row["submission"] is not None:
                 if row["submission"] != submission:
-                    raise Refused("A different result is already saved for this commit.")
+                    raise Refused("A different result is already saved for this round.")
                 return self._answer(review, row["id"])
             if row["state"] != "reviewing":
-                raise Refused("This commit was replaced by a newer one. Call get_review_context.")
+                raise Refused(
+                    "This round was replaced or has ended. Call get_review_context for the current one."
+                )
             self._check(review, findings, prior)
             for item in prior:
                 finding = self.db.execute(

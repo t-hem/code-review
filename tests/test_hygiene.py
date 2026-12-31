@@ -160,7 +160,7 @@ def test_weekly_runs_once_when_due(w, home, monkeypatch):  # noqa: F811
     assert w.store.db.execute("SELECT count(*) FROM rounds WHERE sha IS NOT NULL").fetchone()[0] == 1
     review = w.store.db.execute("SELECT id FROM reviews WHERE pr IS NULL").fetchone()[0]
     w.tick()
-    w.store.submit(review, w.store.current_round(review)["sha"], "ok", [], [])
+    w.submit(review, w.store.current_round(review)["sha"], "ok", [], [])
     w.tick()
     now[0] = at("2027-01-10 22:01")
     w.service.weekly()
@@ -183,3 +183,22 @@ def test_page_lists_and_releases(w, home):  # noqa: F811
     assert "Stop keeping" in web.get("/").text
     web.post("/retained/1/stop", headers=here)
     assert "Stop keeping" not in web.get("/").text
+
+
+def test_a_weekly_full_review_that_fails_to_start_is_tried_again(w, home, monkeypatch):  # noqa: F811
+    now, tries = [at("2027-01-03 22:01")], []
+    monkeypatch.setattr("code_review.service.time.time", lambda: now[0])
+    start = w.service.start_full
+
+    def flaky(repo):
+        tries.append(repo)
+        if len(tries) == 1:
+            raise RuntimeError("no answer")
+        return start(repo)
+
+    monkeypatch.setattr(w.service, "start_full", flaky)
+    for _ in range(4):
+        w.service.weekly()
+        now[0] += 601
+    assert len(tries) == 2 and w.store.db.execute("SELECT count(*) FROM checkups").fetchone()[0] == 1
+    assert w.store.db.execute("SELECT count(*) FROM rounds").fetchone()[0] == 1
