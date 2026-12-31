@@ -22,9 +22,7 @@ def test_pages(web):
     sha = w.commit("fix", "b.txt", "1")
     w.github.add(1, "fix")
     w.tick()
-    w.store.submit(
-        1, sha, "<script>x</script>", [{**BUG, "title": "<img src=x>", "evidence": "<b>e</b>"}], []
-    )
+    w.submit(1, sha, "<script>x</script>", [{**BUG, "title": "<img src=x>", "evidence": "<b>e</b>"}], [])
     w.tick()
     assert "Changes requested" in web.get("/").text
     detail = web.get("/reviews/1")
@@ -48,7 +46,7 @@ def test_retry_only_a_failed_round(web):
     assert web.post("/reviews/1/retry", headers=HERE).status_code == 303
     assert w.store.current_round(1)["number"] == 2
     w.tick()
-    w.store.submit(1, sha, "ok", [], [])
+    w.submit(1, sha, "ok", [], [])
     w.tick()
     assert len(w.github.merges) == 1
 
@@ -95,7 +93,7 @@ def test_someone_elses_pr_shows_its_state(web):
     review = w.store.create_review("o/r", 5, "external")
     assert "Waiting (someone else" in web.get("/").text
     w.store.start_round(review, "a" * 40)
-    w.store.submit(review, "a" * 40, "ok", [], [])
+    w.submit(review, "a" * 40, "ok", [], [])
     assert "(someone else" in web.get("/").text and "Waiting (someone" not in web.get("/").text
 
 

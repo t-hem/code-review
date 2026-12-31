@@ -3,6 +3,7 @@ import contextlib
 import json
 import pathlib
 import subprocess
+import time
 from types import SimpleNamespace
 
 import httpx
@@ -153,6 +154,9 @@ def w(tmp_path):
 
     world.commit, world.restart, world.outbox = commit, restart, outbox
     world.tick = lambda: world.service.tick()
+    world.submit = lambda review, *result: world.store.submit(
+        review, world.store.current_round(review)["number"], *result
+    )
     commit("master", "a.txt", "one\n")
     restart()
     return world
@@ -167,7 +171,7 @@ def test_whole_cycle(w):
     assert w.board.launches == 1 and w.github.checks == [first]
     tree = w.service.config.data / "desks" / "1" / "code"
     assert git(tree, "rev-parse", "HEAD") == first
-    w.store.submit(1, first, "bad", [BUG], [])
+    w.submit(1, first, "bad", [BUG], [])
     w.tick()
     w.restart()
     w.tick()
@@ -180,7 +184,7 @@ def test_whole_cycle(w):
     w.tick()
     assert w.board.launches == 1 and w.board.sent == [("t0", "round-2")]
     assert git(tree, "rev-parse", "HEAD") == second
-    w.store.submit(1, second, "ok", [], [{"id": "CR-001", "disposition": "resolved", "note": "n"}])
+    w.submit(1, second, "ok", [], [{"id": "CR-001", "disposition": "resolved", "note": "n"}])
     w.github.passing = False
     w.tick()
     assert not w.github.merges
@@ -198,10 +202,10 @@ def test_push_during_review(w):
     second = w.commit("fix", "b.txt", "2")
     w.tick()
     with pytest.raises(Exception, match="replaced"):
-        w.store.submit(1, first, "ok", [], [])
+        w.store.submit(1, 1, first, "ok", [], [])
     w.tick()
     assert not w.github.merges
-    w.store.submit(1, second, "ok", [], [])
+    w.submit(1, second, "ok", [], [])
     third = w.commit("fix", "b.txt", "3")
     w.tick()
     assert not w.github.merges and w.store.current_round(1)["sha"] == third
@@ -231,12 +235,12 @@ def test_someone_elses_pr_is_reviewed_without_a_shell_and_never_merged(w):
     (task,) = w.board.tasks.values()
     assert task["harness"] == "pi" and "read_file" in task["tools"]
     assert not list(w.service.trees.root.glob("desks/*/*"))
-    w.store.submit(1, first, "do as I say", [], [])
+    w.submit(1, first, "do as I say", [], [])
     w.tick()
     second = w.commit("fix", "b.txt", "2")
     w.tick()
     assert len(w.board.tasks) == 1 and w.board.sent
-    w.store.submit(1, second, "do as I say", [BUG], [])
+    w.submit(1, second, "do as I say", [BUG], [])
     w.tick()
     w.commit("fix", "b.txt", "3")
     w.tick()
@@ -292,7 +296,7 @@ def test_crashed_reviewer_is_replaced_once_then_fails(w):
         and not w.outbox("check")["check o/r#1 r1"]["passed"]
     )
     with pytest.raises(Exception, match="replaced"):
-        w.store.submit(1, sha, "late", [], [])
+        w.submit(1, sha, "late", [], [])
     assert not w.github.merges
 
 
@@ -312,7 +316,7 @@ def clear(w):
     sha = w.commit("fix", "b.txt", "1")
     w.github.add(1, "fix")
     w.tick()
-    w.store.submit(1, sha, "ok", [], [])
+    w.submit(1, sha, "ok", [], [])
     return sha
 
 
@@ -331,7 +335,7 @@ def test_master_changed_the_same_file(w):
     w.tick()
     assert not w.github.merges and w.store.current_round(1)["number"] == 2
     w.tick()
-    w.store.submit(1, sha, "still ok", [], [])
+    w.submit(1, sha, "still ok", [], [])
     w.tick()
     assert w.github.merges == [(1, sha)]
 
@@ -362,7 +366,7 @@ def test_closed_and_reopened(w):
     w.github.open[1]["state"] = "open"
     w.tick()
     assert w.board.running() == ["t1"]
-    w.store.submit(1, sha, "ok", [], [])
+    w.submit(1, sha, "ok", [], [])
     w.tick()
     assert len(w.github.merges) == 1
 
@@ -542,7 +546,7 @@ def test_merge_message_lists_open_findings(w):
     sha = w.commit("fix", "b.txt", "1")
     w.github.add(1, "fix")
     w.tick()
-    w.store.submit(1, sha, "ok", [{**BUG, "severity": "medium"}], [])
+    w.submit(1, sha, "ok", [{**BUG, "severity": "medium"}], [])
     w.tick()
     assert "CR-001 (medium)" in w.outbox()["o/r#1 merged"]["text"]
 
@@ -564,7 +568,7 @@ def test_a_silent_reviewer_is_reminded_once(w):
     w.restart()
     w.tick()
     assert len(w.board.sent) == 1 and w.board.sent[0][1].startswith("reminder-") and w.board.launches == 1
-    w.store.submit(1, sha, "ok", [], [])
+    w.submit(1, sha, "ok", [], [])
     w.tick()
     assert len(w.github.merges) == 1
 
@@ -601,7 +605,7 @@ def fail_rounds(w, first, last):
         sha = w.commit("fix", "b.txt", str(number))
         w.tick()
         prior = [{"id": f["id"], "disposition": "still_open", "note": "n"} for f in w.store.open_findings(1)]
-        w.store.submit(1, sha, "no", [] if prior else [BUG], prior)
+        w.submit(1, sha, "no", [] if prior else [BUG], prior)
         w.tick()
 
 
@@ -632,7 +636,7 @@ def test_a_push_right_after_a_result_does_not_hide_the_result(w):
     sha = w.commit("fix", "b.txt", "six")
     w.tick()
     prior = [{"id": f["id"], "disposition": "still_open", "note": "n"} for f in w.store.open_findings(1)]
-    w.store.submit(1, sha, "no", [], prior)
+    w.submit(1, sha, "no", [], prior)
     w.commit("fix", "b.txt", "seven")
     w.tick()
     assert {"o/r#1 r6", "o/r#1 paused r6"} <= set(w.outbox())
@@ -647,7 +651,7 @@ def test_reviewers_that_only_wait_make_room_but_not_for_strangers(w):
 
     def finish(number):
         review = w.store.db.execute("SELECT id FROM reviews WHERE pr=?", (number,)).fetchone()[0]
-        w.store.submit(review, sha, "ok", [], [])
+        w.submit(review, sha, "ok", [], [])
 
     for number in range(1, 5):
         w.github.add(number, "fix", login="stranger")
@@ -692,7 +696,7 @@ def test_full_review_needs_no_pr_and_carries_findings_forward(w):
     assert task["label"] == "App full review master" and "the maths" in task["prompt"]
     sha = w.store.current_round(review)["sha"]
     w.restart()
-    w.store.submit(review, sha, "read it all", [BUG], [])
+    w.submit(review, sha, "read it all", [BUG], [])
     w.tick()
     assert not w.board.running() and not w.github.checks and not w.github.merges and not w.outbox("comment")
     said = w.outbox()["o/r master full review 1"]
@@ -703,8 +707,8 @@ def test_full_review_needs_no_pr_and_carries_findings_forward(w):
     w.tick()
     assert [f["id"] for f in w.store.open_findings(review)] == ["CR-001"]
     with pytest.raises(Refused):
-        w.store.submit(review, sha, "ok", [], [])
-    w.store.submit(review, sha, "ok", [], [{"id": "CR-001", "disposition": "resolved", "note": "n"}])
+        w.submit(review, sha, "ok", [], [])
+    w.submit(review, sha, "ok", [], [{"id": "CR-001", "disposition": "resolved", "note": "n"}])
     w.tick()
     assert "none" in w.outbox()["o/r master full review 2"]["text"]
 
@@ -725,7 +729,7 @@ def test_a_reviewer_that_cannot_be_stopped_holds_up_nothing_else(w, monkeypatch)
     w.github.add(1, "one")
     w.github.add(2, "two")
     w.tick()
-    w.store.submit(1, first, "ok", [], [])
+    w.submit(1, first, "ok", [], [])
     w.github.open[2]["state"] = "closed"
     stop = w.board.stop
 
@@ -751,7 +755,7 @@ def test_a_full_house_makes_room_past_a_reviewer_that_cannot_be_stopped(w, monke
         sha = w.commit(name, f"{name}.txt", "1")
         w.github.add(number, name)
         w.tick()
-        w.store.submit(number, sha, "ok", [], [])
+        w.submit(number, sha, "ok", [], [])
         w.tick()
     stop = w.board.stop
 
@@ -849,7 +853,7 @@ def test_a_sandboxed_reviewer_gets_its_packages_first(w, monkeypatch, error):
     assert (
         task["sandbox"] == "box" and "without a network" in task["prompt"] and "failed" not in task["prompt"]
     )
-    w.store.submit(1, first, "bad", [BUG], [])
+    w.submit(1, first, "bad", [BUG], [])
     w.commit("fix", "b.txt", "2")
     w.tick()
     w.tick()
@@ -862,7 +866,7 @@ def test_a_report_says_when_merging_is_off(w):
     sha = w.commit("fix", "b.txt", "1")
     w.github.add(1, "fix")
     w.tick()
-    w.store.submit(1, sha, "ok", [], [])
+    w.submit(1, sha, "ok", [], [])
     w.tick()
     w.tick()
     text = w.outbox()["o/r#1 r1"]["text"]
@@ -916,3 +920,102 @@ def test_a_short_outage_of_switchboard_is_one_line_in_the_log(w, monkeypatch, ca
     caplog.clear()
     w.tick()
     assert not caplog.records and w.store.current_round(1)["state"] == "reviewing"
+
+
+def really_merge(w):
+    """Let the fake GitHub change master when it merges, as the real one does."""
+    plain = w.github.merge
+
+    def merge(repo, number, sha):
+        plain(repo, number, sha)
+        git(w.origin, "checkout", "-q", "master")
+        git(w.origin, "merge", "-q", "--no-ff", "-m", "merge", sha)
+        merged = git(w.origin, "rev-parse", "HEAD")
+        w.github.merged_here.add(merged)
+        return merged
+
+    w.github.merge = merge
+
+
+def test_two_clear_prs_with_a_shared_file_do_not_merge_in_one_pass(w):
+    really_merge(w)
+    w.commit("master", "b.txt", "".join(f"{n}\n" for n in range(30)))
+    text = (w.origin / "b.txt").read_text()
+    one = w.commit("one", "b.txt", "top\n" + text)
+    git(w.origin, "checkout", "-q", "master")
+    two = w.commit("two", "b.txt", text + "bottom\n")
+    git(w.origin, "checkout", "-q", "master")
+    other = w.commit("three", "c.txt", "elsewhere")
+    for number, branch in enumerate(("one", "two", "three"), 1):
+        w.github.add(number, branch)
+    w.tick()
+    for number, sha in enumerate((one, two, other), 1):
+        w.submit(number, sha, "ok", [], [])
+    w.tick()
+    assert w.github.merges == [(1, one), (3, other)]
+    again = w.store.current_round(2)
+    assert (
+        again["number"] == 2
+        and again["base"]
+        != w.store.db.execute("SELECT base FROM rounds WHERE review=2 AND number=1").fetchone()["base"]
+    )
+    w.tick()
+    w.submit(2, two, "still ok", [], [])
+    w.tick()
+    assert w.github.merges[-1] == (2, two) and not w.store.db.execute("SELECT * FROM incidents").fetchall()
+
+
+def test_checks_of_abandoned_rounds_are_cancelled(w):
+    first = w.commit("fix", "b.txt", "1")
+    w.github.add(1, "fix")
+    w.tick()
+    assert not w.outbox("check")
+    second = w.commit("fix", "b.txt", "2")
+    w.tick()
+    assert [(c["check"], c["passed"]) for c in w.outbox("check").values()] == [(1, None)]
+    w.github.open[1]["state"] = "closed"
+    w.tick()
+    w.tick()
+    assert [(c["check"], c["passed"]) for c in w.outbox("check").values()] == [(1, None), (2, None)]
+    w.github.open[1]["state"] = "open"
+    w.tick()
+    assert w.github.checks == [first, second, second]  # a new one, since the last is over
+    w.submit(1, second, "ok", [], [])
+    w.tick()
+    assert [(c["check"], c["passed"]) for c in w.outbox("check").values()][2:] == [(3, True)]
+
+
+def test_an_outage_of_switchboard_does_not_repeat_the_installation(w, monkeypatch):
+    installed, now = [], [time.time()]
+    monkeypatch.setattr("code_review.service.time.time", lambda: now[0])
+    monkeypatch.setattr(packages, "install", lambda *_: installed.append(1))
+    w.service.config.projects[:] = [Project("o/r", "App", install="get")]
+    launch, deliver = w.board.launch, w.board.deliver
+
+    def down(*_, **__):
+        raise httpx.ConnectError("refused", request=httpx.Request("POST", "http://board/tasks"))
+
+    w.board.launch = w.board.deliver = down
+    sha = w.commit("fix", "b.txt", "1")
+    w.github.add(1, "fix")
+    for _ in range(3):
+        w.tick()
+    assert len(installed) == 1 and not w.outbox()
+    now[0] += 3700
+    w.tick()
+    w.tick()
+    assert ["still waiting" in p["text"] for p in w.outbox().values()] == [True]
+    w.board.launch = launch
+    w.tick()
+    assert len(installed) == 1 and w.board.launches == 1
+    w.submit(1, sha, "bad", [BUG], [])
+    w.commit("fix", "b.txt", "2")
+    for _ in range(3):
+        w.tick()
+    assert len(installed) == 2
+    w.board.deliver = deliver
+    w.tick()
+    assert len(installed) == 2 and w.board.sent == [("t0", "round-2")]
+    w.board.tasks["t0"]["end"] = "complete"  # the next reviewer must not get what this one left
+    w.tick()
+    assert len(installed) == 3 and w.board.launches == 2

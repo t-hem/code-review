@@ -39,9 +39,11 @@ def test_token_decides_the_review(tmp_path):
         assert json.loads(call("two", "get_review_context")[1])["sha"] == "b"
         for bad in (None, "", "three", "old"):
             assert call(bad, "get_review_context")[0]
-        error, text = call("one", "submit_review", sha="b", summary="s", findings=[], prior=[])
-        assert error and "not a commit under review" in text
+        error, text = call("one", "submit_review", round=1, sha="b", summary="s", findings=[], prior=[])
+        assert error and "round 1 is about a" in text
         error, text = call("one", "submit_review", sha="a", summary="s", findings=[], prior=[])
+        assert error and "round" in text
+        error, text = call("one", "submit_review", round=1, sha="a", summary="s", findings=[], prior=[])
         assert not error and json.loads(text)["verdict"] == "clear"
     assert store.may_merge(first, "a") and not store.may_merge(second, "b")
 

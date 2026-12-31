@@ -52,11 +52,11 @@ class GitHub:
         body = {"name": CHECK, "head_sha": sha, "status": "in_progress"}
         return self._call(repo, "POST", "/check-runs", json=body).json()["id"]
 
-    def finish_check(self, repo: str, check: int, passed: bool, title: str, summary: str) -> None:
-        """A review that failed to run is not a pass, so it is finished with passed=False."""
+    def finish_check(self, repo: str, check: int, passed: bool | None, title: str, summary: str) -> None:
+        """A review that failed to run is not a pass, so it is finished with passed=False. None cancels the check."""
         body = {
             "status": "completed",
-            "conclusion": "success" if passed else "failure",
+            "conclusion": {True: "success", False: "failure", None: "cancelled"}[passed],
             "output": {"title": title, "summary": summary[:65000]},
         }
         self._call(repo, "PATCH", f"/check-runs/{check}", json=body)
