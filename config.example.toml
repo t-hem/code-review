@@ -1,5 +1,6 @@
 # Copy to ~/.config/code-review/config.toml. Beside it, each in a file of mode 600: github-app.pem, relay-token, intake-key.
 app_id = 123456
+owner = "your-relay-name"  # as in Relay. Only this person may accept incidents and allow more rounds.
 trusted = ["your-login"]  # whose own PRs may be merged
 external = false  # true reviews other people's PRs with a reviewer that has no shell. They are never merged.
 # weekly = "Sun 22:00"  # full reviews of what changed, and the check for forgotten work. "" turns both off.
@@ -20,6 +21,7 @@ base = "master"
 merge = true          # false pauses merging and keeps the reviews
 beside = []            # local repositories its tests expect next to it; each reviewer gets a clone of them
 sandbox = ""           # a sandbox in Switchboard's host.json. Without one, reviewers run as you.
+public = false         # true if others are meant to install it: personal names and settings in it are then findings
 install = ""           # such as "uv sync --locked": gets the packages, since the sandbox has no network
 rules = """
 Tests: `make test`. Never touch the live database or call the running service.

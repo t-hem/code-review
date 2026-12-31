@@ -34,7 +34,7 @@ class FakeRelay:
             if arguments["agent_id"] != "agt_1":
                 return ToolResult("## Error from get_agent_description\n\nNo participant", "refused")
             return ToolResult(
-                "| @Other (agt_1) |\n\n## Agent @Wren\n\nID: agt_1\nUsername: @Wren\nApplication: Relay"
+                "| @Other (agt_1) |\n\n## Agent @Robin\n\nID: agt_1\nUsername: @Robin\nApplication: Relay"
             )
         answer = self.answers.pop(0)
         if answer != "refused":
@@ -69,7 +69,7 @@ def test_mentions_an_agent_by_name_or_else_by_id(outbox):
     outbox.add("a", "relay", {"text": "hello", "agent": "agt_1"})
     outbox.add("b", "relay", {"text": "hello", "agent": "agt_2"})
     flush(outbox, relay)
-    assert [p["message"] for p in relay.posts] == ["@Wren hello\n[a]", "@agt_2 hello\n[b]"]
+    assert [p["message"] for p in relay.posts] == ["@Robin hello\n[a]", "@agt_2 hello\n[b]"]
 
 
 def test_lost_answer_is_not_sent_twice(outbox):
@@ -123,7 +123,7 @@ def test_unreached():
 def test_only_the_author_is_mentioned():
     finding = {k: "@everyone" for k in ("id", "severity", "title", "location", "evidence", "impact", "fix")}
     finding |= {"id": "CR-001", "severity": "high"}
-    text = post("@Ash", "o/r", 1, 2, "abcdef123", "clear", "@here look @Wren", OURS)
+    text = post("@Ash", "o/r", 1, 2, "abcdef123", "clear", "@here look @Robin", OURS)
     assert re.findall(r"@\w+", text) == ["@Ash"] and "merged automatically once" in text
     report = markdown("o/r", 1, 2, "abc", "changes_requested", "@here", [finding])
     assert not re.findall(r"@\w+", comment(report, "k")) and "CR-001" in report

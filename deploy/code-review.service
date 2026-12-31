@@ -1,6 +1,6 @@
 # Installed by deploy/update.sh. Runs from its own checkout, which only ever holds what was merged to master.
 [Unit]
-Description=Code Review: reviews and merges pull requests, and reports in Relay as @reviewbot
+Description=Code Review: reviews and merges pull requests, and reports in Relay
 After=network-online.target relay.service switchboard.service
 Wants=network-online.target
 

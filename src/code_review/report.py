@@ -83,7 +83,14 @@ def full(repo: str, branch: str, sha: str, verdict: str, summary: str, findings:
 
 
 def incident(
-    number: int, repo: str, base: str, old: str, new: str, commits: list[dict], rewritten: bool
+    number: int,
+    repo: str,
+    base: str,
+    old: str,
+    new: str,
+    commits: list[dict],
+    rewritten: bool,
+    owner: str,
 ) -> str:
     """The Relay post about a change that reached the base branch without review."""
     if rewritten:
@@ -95,6 +102,6 @@ def incident(
         lines.append(f"- and {len(commits) - 10} more")
     end = (
         "Do you know who did this and why? Changes belong in a PR. Nothing was reverted. "
-        f"Thomas can close this by sending me: accept incident {number}"
+        f"{owner} can close this by sending me: accept incident {number}"
     )
     return "\n".join([f"Incident {number}. {what}", *lines, end])

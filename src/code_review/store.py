@@ -171,7 +171,7 @@ class Store:
             return True
 
     def unsuccessful(self, review: int) -> int:
-        """How many rounds asked for changes, since the start or since Thomas let it continue."""
+        """How many rounds asked for changes, since the start or since the owner let it continue."""
         return self.db.execute(
             "SELECT count(*) FROM rounds o JOIN reviews r ON r.id=o.review"
             " WHERE r.id=? AND o.state='changes_requested' AND o.number>r.resumed",
