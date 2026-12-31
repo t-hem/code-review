@@ -14,6 +14,7 @@ from .account import Account
 from .checkouts import Checkouts
 from .config import HOME, load
 from .github import GitHub
+from .outbox import Handler, Outbox
 from .relay import Poster, answer
 from .reviewer_mcp import build_app
 from .service import Service
@@ -22,6 +23,8 @@ from .switchboard import Switchboard
 from .web import build as build_web
 
 log = logging.getLogger("code_review")
+
+DELIVER_EVERY = 2  # seconds
 
 
 def secret(name: str) -> str:
@@ -62,6 +65,22 @@ async def run(servers: list[Server], jobs: list) -> None:
         for task in done:
             task.result()
         raise RuntimeError("a part of the service ended by itself")
+
+
+async def work(service: Service, server: Server, poll: float) -> None:
+    while not server.started:  # the reviewers need it
+        await asyncio.sleep(0.1)
+    while True:
+        await asyncio.to_thread(service.tick)
+        await asyncio.to_thread(service.stop_idle)
+        await asyncio.sleep(poll)
+
+
+async def deliver(outbox: Outbox, handlers: dict[str, Handler], relay: RelayClient) -> None:
+    """Beside `work`, so that a slow installation in one project doesn't hold up what is ready to be told."""
+    while True:
+        await outbox.flush({k: v for k, v in handlers.items() if k != "relay" or relay.connected})
+        await asyncio.sleep(DELIVER_EVERY)
 
 
 async def main() -> None:
@@ -116,17 +135,7 @@ async def main() -> None:
             for message in wake.messages:
                 await answer(relay, store, message, command)
 
-    async def work() -> None:
-        while not server.started:
-            await asyncio.sleep(0.1)
-        handlers = {"relay": Poster(relay, config.channel).send, "comment": comment, "check": check}
-        while True:
-            await asyncio.to_thread(service.tick)
-            await asyncio.to_thread(service.stop_idle)
-            await service.outbox.flush(
-                handlers if relay.connected else {k: v for k, v in handlers.items() if k != "relay"}
-            )
-            await asyncio.sleep(config.poll)
+    handlers = {"relay": Poster(relay, config.channel).send, "comment": comment, "check": check}
 
     async def weekly() -> None:
         """Beside `work`, since a host that doesn't answer must not hold up the reviews."""
@@ -143,7 +152,15 @@ async def main() -> None:
 
     connecting = asyncio.create_task(relay.connect(wait=True))
     try:
-        await run([server, web], [work(), listen(), weekly()])
+        await run(
+            [server, web],
+            [
+                work(service, server, config.poll),
+                deliver(service.outbox, handlers, relay),
+                listen(),
+                weekly(),
+            ],
+        )
     finally:
         connecting.cancel()
         await asyncio.gather(connecting, return_exceptions=True)

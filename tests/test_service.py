@@ -573,12 +573,6 @@ def test_a_silent_reviewer_is_reminded_once(w):
     assert len(w.github.merges) == 1
 
 
-def test_an_older_database_gets_the_new_column(tmp_path):
-    path = tmp_path / "r.db"
-    Store(path).db.execute("ALTER TABLE rounds DROP COLUMN reminded")
-    assert Store(path).db.execute("SELECT reminded FROM rounds").fetchall() == []
-
-
 def test_a_reviewer_that_cannot_be_reminded_is_replaced(w):
     w.commit("fix", "b.txt", "1")
     w.github.add(1, "fix")

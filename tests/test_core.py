@@ -5,7 +5,7 @@ import pytest
 
 from code_review.config import load
 from code_review.origin import EXTERNAL, OURS, origin
-from code_review.store import Refused, Store
+from code_review.store import FIRST, STEPS, Refused, Store, migrate
 from code_review.switchboard import Busy, Switchboard, Unknown
 
 HIGH = {"severity": "high", "title": "t", "location": "a.py:1", "evidence": "e", "impact": "i", "fix": "f"}
@@ -151,3 +151,29 @@ def test_repositories_beside_the_code_are_checked_at_the_start(tmp_path):
             start(*wrong)
     with pytest.raises(ValueError, match="no git repository"):
         start("d")
+
+
+def version(db):
+    return db.execute("PRAGMA user_version").fetchone()[0]
+
+
+def test_a_database_from_before_the_numbering_keeps_its_rows(tmp_path):
+    path = str(tmp_path / "t.db")
+    with sqlite3.connect(path) as old:
+        old.executescript(FIRST)
+        old.execute("INSERT INTO reviews(repo,pr,origin,created) VALUES('r',1,'ours',0)")
+    old.close()
+    db = Store(path).db
+    assert version(db) == len(STEPS) and db.execute("SELECT count(*) FROM reviews").fetchone()[0] == 1
+    assert version(Store(path).db) == len(STEPS)
+
+
+def test_a_migration_happens_completely_or_not_at_all(store):
+    known = version(store.db)
+    good = "CREATE TABLE one(a);\nCREATE TRIGGER t AFTER INSERT ON one BEGIN\n  SELECT 1;\nEND;"
+    with pytest.raises(sqlite3.OperationalError):
+        migrate(store.db, [*STEPS, good, "CREATE TABLE two(a);\nCREATE TABLE one(a);"])
+    tables = {r["name"] for r in store.db.execute("SELECT name FROM sqlite_master")}
+    assert version(store.db) == known + 1 and {"one", "t"} <= tables and "two" not in tables
+    with pytest.raises(RuntimeError, match="knows only"):
+        migrate(store.db, STEPS)

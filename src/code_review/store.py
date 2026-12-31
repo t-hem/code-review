@@ -11,17 +11,19 @@ SEVERITIES = ("critical", "high", "medium", "low")
 BLOCKING = ("critical", "high")
 DISPOSITIONS = ("resolved", "still_open", "withdrawn")
 
-SCHEMA = """
+FIRST = """
 CREATE TABLE IF NOT EXISTS reviews(
   id INTEGER PRIMARY KEY, repo TEXT NOT NULL, pr INTEGER, origin TEXT NOT NULL CHECK(origin IN ('ours','external')),
-  state TEXT NOT NULL DEFAULT 'open', created REAL NOT NULL, UNIQUE(repo, pr));
+  state TEXT NOT NULL DEFAULT 'open', created REAL NOT NULL,
+  resumed INTEGER NOT NULL DEFAULT 0, branch TEXT, UNIQUE(repo, pr));
+CREATE UNIQUE INDEX IF NOT EXISTS one_full_review ON reviews(repo, branch) WHERE pr IS NULL;
 CREATE TRIGGER IF NOT EXISTS origin_is_fixed BEFORE UPDATE OF origin ON reviews
   WHEN NEW.origin <> OLD.origin BEGIN SELECT RAISE(ABORT, 'the origin of a review cannot change'); END;
 CREATE TABLE IF NOT EXISTS rounds(
   id INTEGER PRIMARY KEY, review INTEGER NOT NULL REFERENCES reviews(id), number INTEGER NOT NULL, sha TEXT NOT NULL,
   base TEXT, state TEXT NOT NULL DEFAULT 'reviewing', summary TEXT, submission TEXT, created REAL NOT NULL,
   asked REAL, attempts INTEGER NOT NULL DEFAULT 0, check_id INTEGER, reported INTEGER NOT NULL DEFAULT 0,
-  UNIQUE(review, number));
+  reminded REAL, focus TEXT, UNIQUE(review, number));
 CREATE TABLE IF NOT EXISTS sessions(
   id INTEGER PRIMARY KEY, review INTEGER NOT NULL REFERENCES reviews(id), token TEXT NOT NULL UNIQUE,
   task TEXT, session TEXT, state TEXT NOT NULL DEFAULT 'launching', used REAL NOT NULL);
@@ -53,7 +55,41 @@ CREATE TABLE IF NOT EXISTS findings(
 CREATE TABLE IF NOT EXISTS finding_events(
   finding INTEGER NOT NULL REFERENCES findings(id), round INTEGER NOT NULL REFERENCES rounds(id),
   disposition TEXT NOT NULL, note TEXT NOT NULL, UNIQUE(finding, round));
+CREATE TABLE IF NOT EXISTS outbox(
+  key TEXT PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'waiting',
+  attempts INTEGER NOT NULL DEFAULT 0, due REAL NOT NULL DEFAULT 0, ref TEXT, error TEXT);
 """
+
+# Each step takes the database from one version to the next, and SQLite's `user_version` counts those done. Only add to the
+# end. The first says IF NOT EXISTS, since databases from before the numbering have all of it and version 0.
+STEPS = [FIRST]
+
+
+def migrate(db: sqlite3.Connection, steps: list[str]) -> None:
+    """Bring the database up to date. Each step happens completely or not at all."""
+    while True:
+        with _Transaction(db):
+            done = db.execute("PRAGMA user_version").fetchone()[0]
+            if done > len(steps):
+                raise RuntimeError(
+                    f"the database has version {done}, and this program knows only {len(steps)}"
+                )
+            if done == len(steps):
+                return
+            for statement in _statements(steps[done]):
+                db.execute(statement)
+            db.execute(f"PRAGMA user_version={done + 1}")
+
+
+def _statements(script: str) -> list[str]:
+    """One by one, since `executescript` would end the transaction. A trigger has semicolons of its own."""
+    out, part = [], ""
+    for line in script.splitlines(keepends=True):
+        part += line
+        if sqlite3.complete_statement(part):
+            out.append(part)
+            part = ""
+    return out + ([part] if part.strip() else [])
 
 
 class Refused(Exception):
@@ -64,21 +100,7 @@ class Store:
     def __init__(self, path: str):
         self.path, self._local = path, threading.local()
         self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.executescript(SCHEMA)
-        # Added after the first release. It holds the `asked` time that the reminder was about.
-        if "reminded" not in {c["name"] for c in self.db.execute("PRAGMA table_info(rounds)")}:
-            self.db.execute("ALTER TABLE rounds ADD COLUMN reminded REAL")
-        # The round after which unsuccessful ones count towards the limit again.
-        if "resumed" not in {c["name"] for c in self.db.execute("PRAGMA table_info(reviews)")}:
-            self.db.execute("ALTER TABLE reviews ADD COLUMN resumed INTEGER NOT NULL DEFAULT 0")
-        # A full review has a branch instead of a pull request, and each of its rounds may have a focus.
-        if "branch" not in {c["name"] for c in self.db.execute("PRAGMA table_info(reviews)")}:
-            self.db.execute("ALTER TABLE reviews ADD COLUMN branch TEXT")
-        if "focus" not in {c["name"] for c in self.db.execute("PRAGMA table_info(rounds)")}:
-            self.db.execute("ALTER TABLE rounds ADD COLUMN focus TEXT")
-        self.db.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS one_full_review ON reviews(repo, branch) WHERE pr IS NULL"
-        )
+        migrate(self.db, STEPS)
 
     @property
     def db(self) -> sqlite3.Connection:

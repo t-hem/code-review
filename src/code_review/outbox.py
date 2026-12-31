@@ -6,12 +6,6 @@ from collections.abc import Awaitable, Callable
 
 from .store import Store
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS outbox(
-  key TEXT PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'waiting',
-  attempts INTEGER NOT NULL DEFAULT 0, due REAL NOT NULL DEFAULT 0, ref TEXT, error TEXT);
-"""
-
 
 class NotSent(Exception):
     """The message certainly didn't go out, so sending it again is safe."""
@@ -24,7 +18,6 @@ Handler = Callable[[str, dict, bool], Awaitable[str]]
 class Outbox:
     def __init__(self, store: Store):
         self.store = store
-        self.db.executescript(SCHEMA)
 
     @property
     def db(self):
