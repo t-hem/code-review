@@ -100,7 +100,7 @@ def sandbox(desk: pathlib.Path, command: str, tools: list[str], run: pathlib.Pat
     here = str(pathlib.Path(__file__).resolve())
     etc = [arg for name in ETC for arg in ("--ro-bind-try", f"/etc/{name}", f"/etc/{name}")]
     return [
-        *("systemd-run", "--user", "--scope", "--quiet", "--collect"),
+        *("systemd-run", "--user", "--scope", "--quiet", "--collect", "--nice=10"),
         *("-p", "MemoryMax=6G", "-p", "MemorySwapMax=0", "-p", "TasksMax=2048"),
         *(
             "/usr/bin/bwrap",
