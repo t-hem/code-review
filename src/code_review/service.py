@@ -617,6 +617,7 @@ class Service:
                 review["origin"],
                 project.merge,
                 [f for f in findings if f["id"] in self.store.unanswered(review["id"])],
+                self.config.owner if self.paused(review["id"]) else "",
             )
             # A stranger's code may have shaped the report, and agents read Relay. So it stays on GitHub.
             name = f"{repo.split('/')[1]}-pr-{pr}-round-{number}.md"
@@ -1077,7 +1078,20 @@ class Service:
 
     # -- helpers ------------------------------------------------------------------------------
 
-    def _post(self, project: Project, review, what: str, text: str, to_author: bool = True, **file) -> None:
+    def _post(
+        self,
+        project: Project,
+        review,
+        what: str,
+        text: str,
+        to_author: bool = True,
+        file: str = "",
+        name: str = "",
+        channel: str = "",
+        people: list[str] = (),
+    ) -> None:
+        """Queue a Relay post. `file` is the text of an attachment called `name`. Without a `channel` it goes to the usual
+        one. `people` are IDs in the text to replace by names."""
         author = (
             self._one("SELECT agent FROM authors WHERE repo=? AND pr=?", project.repo, review["pr"])
             if to_author
@@ -1087,8 +1101,9 @@ class Service:
             "text": text,
             "agent": author["agent"] if author else None,
             "application": project.application,
-            **file,
         }
+        extra = {"file": file, "name": name, "channel": channel, "people": list(people)}
+        payload |= {key: value for key, value in extra.items() if value}
         subject = f"#{review['pr']}" if review["pr"] else f" {review['branch']}"
         self.outbox.add(f"{project.repo}{subject} {what}", "relay", payload)
 

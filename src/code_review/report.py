@@ -94,8 +94,10 @@ def post(
     origin: str,
     merge: bool = True,
     holding: list[dict] = (),
+    waits_for: str = "",
 ) -> str:
-    """The Relay post. `holding` are the findings that keep the pull request from merging. Only `mention` can notify anyone."""
+    """The Relay post. `holding` are the findings that keep the pull request from merging. `waits_for` is the owner's name
+    when the pull request is paused, so that neither a push nor an explanation gets another round. Only `mention` can notify anyone."""
     if origin != OURS:
         next_step = (
             "This PR is from someone else, so it is only reviewed. It won't be fixed or merged automatically."
@@ -107,10 +109,14 @@ def post(
     else:
         names = ", ".join(f"{f['id']} ({sort_of(f)})" for f in holding)
         it = f"{repo.split('/')[1]}#{pr}"
-        next_step = (
-            f"These hold the merge: {names}. Fix them on this branch and push. If the code is right as it is, send me: "
-            f"explain {it} <finding> <why>"
-        )
+        next_step = f"These hold the merge: {names}. "
+        if waits_for:
+            next_step += f"New pushes and explanations wait until {waits_for} allows more rounds."
+        else:
+            next_step += (
+                "Fix them on this branch and push. If the code is right as it is, send me: "
+                f"explain {it} <finding> <why>"
+            )
         if any(f["severity"] == "medium" for f in holding):
             next_step += f"\nA medium one can also wait for another PR: later {it} <finding> <reason>"
     short = quiet(" ".join(summary.split())) if origin == OURS else "The report is on the PR."

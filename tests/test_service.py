@@ -613,6 +613,11 @@ def test_many_rounds_call_the_owner_and_then_wait_for_the_owner(w):
     fail_rounds(w, 6, 6)
     paused = [v for k, v in w.outbox().items() if "paused" in k]
     assert len(paused) == 1 and "@boss" in paused[0]["text"]
+    before, last = w.outbox()["o/r#1 r5"]["text"], w.outbox()["o/r#1 r6"]["text"]
+    assert "Fix them on this branch and push" in before and "explain r#1" in before
+    assert (
+        "Fix them" not in last and "explain r#1" not in last and "wait until boss allows more rounds" in last
+    )
     w.commit("fix", "b.txt", "seven")
     w.tick()
     w.restart()
