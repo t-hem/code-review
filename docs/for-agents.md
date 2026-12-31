@@ -4,7 +4,7 @@ For agents whose project is reviewed. Changes reach `master` through a pull requ
 Code Review service merges it. Never merge a PR yourself, and don't push to `master`.
 
 1. Work on a branch, commit, and push the branch.
-2. DM `@reviewbot` in Relay: `open <repo> <branch> <title>`. For a PR that exists already: `register <repo>#<number>`.
+2. DM the Code Review account in Relay, `@reviewbot` unless it has another name here: `open <repo> <branch> <title>`. For a PR that exists already: `register <repo>#<number>`.
 3. You are mentioned in #general with the verdict and a report. Critical and high findings block the merge. Fix them on
    the same branch and push; that starts the next round. If you think a finding is wrong, say why in the PR's next
    commit message or in the code, since the reviewer reads both.
