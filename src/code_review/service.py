@@ -17,11 +17,11 @@ from .config import Config, Project
 from .github import GitHub, NotMergeable
 from .origin import OURS, origin
 from .outbox import Outbox
-from .report import comment, full, markdown, people, post
+from .reporter import Reporter
 from .reviewer_mcp import READ, REPORT
-from .store import PAUSE_AT, Store
+from .store import Store
 from .switchboard import Busy, Switchboard, Unknown
-from .weekly import Weekly, last_week
+from .weekly import Weekly
 
 log = logging.getLogger("code_review")
 
@@ -32,9 +32,7 @@ REMIND_AFTER = (
 ROUND_LIMIT = 45 * 60  # seconds a reviewer gets for one round
 FULL_REMIND_AFTER, FULL_LIMIT = 60 * 60, 2 * 3600  # the same for a whole repository
 IDLE_LIMIT = 24 * 3600
-SAY_WAITING_AFTER = 3600  # how long a round may find no reviewer before we say so
 FINISHED = ("clear", "changes_requested", "failed")
-TELL_OWNER_AT = 3  # unsuccessful rounds
 MAX_SESSIONS = 10
 EXTERNAL_AT_ONCE = 3  # of these, how many may be working on other people's code
 
@@ -69,6 +67,7 @@ class Service:
         self.config, self.store, self.github, self.board, self.trees = config, store, github, board, trees
         self.outbox = Outbox(store)
         self.base_watch = BaseWatch(config, store, self.outbox, github, trees)
+        self.reporter = Reporter(config, store, self.outbox, github)
         self.account_watch = AccountWatch(config, store, self.outbox, person)
         self.weekly = Weekly(config, store, self.outbox, github, trees, self.account_watch, self.start_full)
         # By round: the session that a workspace was prepared for, and what `_place` returned.
@@ -94,7 +93,7 @@ class Service:
         ):
             with _contained(f"{project.repo} {review['branch']}"):
                 self._full(project, review)
-        self._cancel_checks(project)
+        self.reporter.cancel_checks(project)
         self.base_watch.look(project)
 
     def _pull(self, project: Project, pull: dict) -> None:
@@ -110,27 +109,12 @@ class Service:
         if pull.get("draft"):
             return
         if review["origin"] != OURS:
-            on = self.config.external
-            next_step = (
-                f"Each push gets a review, up to {self.config.external_per_day} a day for all such PRs together."
-                if on
-                else "It isn't reviewed for now."
-            )
-            text = (
-                f"{repo} #{number} was opened by someone else. {next_step} It is never merged automatically."
-            )
-            self._post(
-                project,
-                review,
-                "external, reviewed" if on else "external",
-                f"{text}\nhttps://github.com/{repo}/pull/{number}",
-                to_author=False,
-            )
-            if not on or not self.trees.fetch_pull(repo, number, head):
+            self.reporter.external(project, review)
+            if not self.config.external or not self.trees.fetch_pull(repo, number, head):
                 return
         current = self.store.current_round(review["id"])
         if current and current["state"] in FINISHED and not current["reported"]:
-            self._report(project, review, current)  # first, since a new push may already be here
+            self.reporter.round(project, review, current)  # first, since a new push may already be here
         if current and current["sha"] != head and self.store.paused(review["id"]):
             return
         new = current is None or current["sha"] != head
@@ -139,14 +123,12 @@ class Service:
         self.store.start_round(review["id"], head, self.trees.tip(repo, project.base))
         round_ = self.store.current_round(review["id"])
         if round_["check_id"] is None:
-            self._run(
-                "UPDATE rounds SET check_id=? WHERE id=?", self.github.start_check(repo, head), round_["id"]
-            )
+            self.store.set_check(round_["id"], self.github.start_check(repo, head))
         if round_["state"] == "reviewing":
             self._review(project, review, round_)
             round_ = self.store.current_round(review["id"])
         if round_["state"] in FINISHED and not round_["reported"]:
-            self._report(project, review, round_)
+            self.reporter.round(project, review, round_)
         if project.merge and self.store.may_merge(review["id"], head):
             self._merge(project, review, round_)
 
@@ -172,24 +154,7 @@ class Service:
             round_ = self.store.current_round(review["id"])
         if round_["state"] not in FINISHED:
             return
-        what = f"full review {round_['number']}"
-        channel = self.config.weekly_channel if round_["weekly"] else ""
-        if round_["state"] == "failed":
-            text = f"The full review of {project.repo} {review['branch']} could not be completed. Start it again on the web page."
-            self._post(project, review, what, text, channel=channel)
-        else:
-            findings = self.store.open_findings(review["id"])
-            result = (round_["sha"], round_["state"], round_["summary"], findings)
-            name = f"{project.repo.split('/')[1]}-full-review-{review['id']}-{round_['number']}.md"
-            accepted = self.store.accepted(project.repo)
-            report = markdown(project.repo, None, round_["number"], *result, accepted)
-            said = full(
-                project.repo, review["branch"], *result, accepted, last_week(self.config), project.base
-            )
-            self._post(
-                project, review, what, said, file=report, name=name, channel=channel, people=people(accepted)
-            )
-        self._run("UPDATE rounds SET reported=1 WHERE id=?", round_["id"])
+        self.reporter.full(project, review, round_)
         self._finish(project, review, "done")
 
     # -- reviewing ----------------------------------------------------------------------------
@@ -347,10 +312,10 @@ class Service:
             )
         except (Busy, Unknown, httpx.ConnectError) as error:
             log.info("%s %s: not launched yet: %s", project.repo, review["pr"] or review["branch"], error)
-            self._say_waiting(project, review, round_)
+            self.reporter.waiting(project, review, round_)
             return
         except httpx.HTTPStatusError:
-            self._say_waiting(project, review, round_)
+            self.reporter.waiting(project, review, round_)
             raise
         self._run(
             "UPDATE sessions SET task=?,session=?,state='active' WHERE id=?",
@@ -359,15 +324,6 @@ class Service:
             session["id"],
         )
         self._asked(session, round_)
-
-    def _say_waiting(self, project: Project, review, round_) -> None:
-        if time.time() - round_["created"] > SAY_WAITING_AFTER:
-            subject = f"#{review['pr']}" if review["pr"] else review["branch"]
-            text = (
-                f"{project.repo} {subject}: round {round_['number']} is still waiting for a reviewer, because Switchboard "
-                "doesn't start one. I keep trying, so nobody needs to push or start it again."
-            )
-            self._post(project, review, f"waiting r{round_['number']}", text)
 
     def _asked(self, session, round_) -> None:
         self._ready.pop(round_["id"], None)
@@ -417,86 +373,6 @@ class Service:
 
     # -- reporting and merging ----------------------------------------------------------------
 
-    def _report(self, project: Project, review, round_) -> None:
-        repo, pr, number, sha = project.repo, review["pr"], round_["number"], round_["sha"]
-        if round_["state"] == "failed":
-            title, passed = "The review could not be completed", False
-            self._post(
-                project,
-                review,
-                f"r{number}",
-                f"{repo} #{pr} · Round {number}: {title}. The PR stays blocked.",
-            )
-            text = title
-        else:
-            passed, title = (
-                round_["state"] == "clear",
-                "Clear" if round_["state"] == "clear" else "Changes requested",
-            )
-            findings = self.store.open_findings(review["id"])
-            text = markdown(repo, pr, number, sha, round_["state"], round_["summary"], findings)
-            key = f"code-review {repo}#{pr} r{number}"
-            self.outbox.add(
-                f"comment {key}", "comment", {"repo": repo, "pr": pr, "body": comment(text, key), "key": key}
-            )
-            said = post(
-                "",
-                repo,
-                pr,
-                number,
-                sha,
-                round_["state"],
-                round_["summary"],
-                review["origin"],
-                project.merge,
-                [f for f in findings if f["id"] in self.store.unanswered(review["id"])],
-                self.config.owner if self.store.paused(review["id"]) else "",
-            )
-            # A stranger's code may have shaped the report, and agents read Relay. So it stays on GitHub.
-            name = f"{repo.split('/')[1]}-pr-{pr}-round-{number}.md"
-            report = {"file": text, "name": name} if review["origin"] == OURS else {}
-            self._post(project, review, f"r{number}", said, to_author=review["origin"] == OURS, **report)
-            if round_["state"] == "changes_requested" and review["origin"] == OURS:
-                self._escalate(project, review, number)
-        check_id = round_["check_id"]
-        if check_id is None:  # cancelled when the PR was closed, and now it is open again
-            check_id = self.github.start_check(repo, sha)
-            self._run("UPDATE rounds SET check_id=? WHERE id=?", check_id, round_["id"])
-        check = {"repo": repo, "check": check_id, "passed": passed, "title": title, "summary": text}
-        self.outbox.add(f"check {repo}#{pr} r{number}", "check", check)
-        self._run("UPDATE rounds SET reported=1 WHERE id=?", round_["id"])
-
-    def _cancel_checks(self, project: Project) -> None:
-        """End the checks on GitHub that no result will end: of a commit replaced during its review, and of a pull request
-        closed before the result. If that one is opened again, it gets a new check."""
-        for round_ in self._all(
-            "SELECT o.id, o.check_id FROM rounds o JOIN reviews r ON r.id=o.review WHERE r.repo=?"
-            " AND o.check_id IS NOT NULL AND o.reported=0 AND (o.state='superseded' OR r.state<>'open')",
-            project.repo,
-        ):
-            why = "A newer commit replaced this one, or the PR was closed."
-            check = {"repo": project.repo, "check": round_["check_id"], "passed": None}
-            check |= {"title": "Cancelled", "summary": why}
-            self.outbox.add(f"check {round_['check_id']} cancelled", "check", check)
-            self._run("UPDATE rounds SET check_id=NULL WHERE id=?", round_["id"])
-
-    def _escalate(self, project: Project, review, number: int) -> None:
-        tries, pr = self.store.unsuccessful(review["id"]), f"{project.repo} #{review['pr']}"
-        if tries == TELL_OWNER_AT:
-            text = (
-                f"{pr} has had {tries} rounds without passing. Please look at the open findings with the author: fix them, "
-                "make the PR smaller, or show why a finding is wrong. "
-                f"After {PAUSE_AT} such rounds it waits for {self.config.owner}."
-            )
-            self._post(project, review, f"stuck r{number}", text, to_author=False)
-        elif tries == PAUSE_AT:
-            text = (
-                f"@{self.config.owner} {pr} has had {tries} rounds without passing, so new pushes to it aren't reviewed for now. "
-                "To allow more rounds, use the button on its web page or send me: "
-                f"continue {project.repo.split('/')[1]}#{review['pr']}"
-            )
-            self._post(project, review, f"paused r{number}", text)
-
     def _external_today(self) -> int:
         return self._one(
             "SELECT count(*) AS n FROM rounds o JOIN reviews r ON r.id=o.review WHERE r.origin<>? AND o.created>?",
@@ -511,7 +387,7 @@ class Service:
             return  # moved on, or GitHub is still working it out
         if not pull["mergeable"]:
             text = f"{repo} #{pr} is clear but conflicts with {project.base}. Update the branch and push; it is then reviewed again."
-            self._post(project, review, f"conflict {sha[:12]}", text)
+            self.reporter.tell(project, review, f"conflict {sha[:12]}", text)
             return
         if not self.github.others_pass(repo, sha):
             return
@@ -524,7 +400,7 @@ class Service:
         try:
             merged = self.github.merge(repo, pr, sha)
         except NotMergeable as error:
-            self._post(
+            self.reporter.tell(
                 project,
                 review,
                 f"refused {sha[:12]}",
@@ -535,15 +411,8 @@ class Service:
 
     def _merged(self, project: Project, review, merged: str) -> None:
         self.store.add_merge(project.repo, merged, review["id"])
-        text = (
-            f"{project.repo} #{review['pr']} is merged into {project.base} as `{merged[:7]}`. "
-            "Update your checkout, and restart what runs from it if needed. Code Review doesn't deploy."
-        )
-        if carried := self.store.carry_over(review["id"], project.repo, project.base):
-            text += f" What was left for later is now in the project's full review, as {', '.join(carried)}."
-        if left := [f"{f['id']} ({f['severity']})" for f in self.store.open_findings(review["id"])]:
-            text += f" Still open from the review, for a follow-up PR: {', '.join(left)}."
-        self._post(project, review, "merged", text)
+        carried = self.store.carry_over(review["id"], project.repo, project.base)
+        self.reporter.merged(project, review, merged, carried)
         self._finish(project, review, "merged")
 
     def _closed(self, project: Project, review) -> None:
@@ -571,30 +440,6 @@ class Service:
         self.trees.remove(review["id"])
 
     # -- helpers ------------------------------------------------------------------------------
-
-    def _post(
-        self,
-        project: Project,
-        review,
-        what: str,
-        text: str,
-        to_author: bool = True,
-        file: str = "",
-        name: str = "",
-        channel: str = "",
-        people: list[str] = (),
-    ) -> None:
-        """Queue a Relay post. `file` is the text of an attachment called `name`. Without a `channel` it goes to the usual
-        one. `people` are IDs in the text to replace by names."""
-        payload = {
-            "text": text,
-            "agent": self.store.author(project.repo, review["pr"]) if to_author else None,
-            "application": project.application,
-        }
-        extra = {"file": file, "name": name, "channel": channel, "people": list(people)}
-        payload |= {key: value for key, value in extra.items() if value}
-        subject = f"#{review['pr']}" if review["pr"] else f" {review['branch']}"
-        self.outbox.add(f"{project.repo}{subject} {what}", "relay", payload)
 
     def _session(self, review: int):
         return self._one(

@@ -410,6 +410,21 @@ class Store:
             "SELECT * FROM rounds WHERE review=? ORDER BY number DESC LIMIT 1", (review,)
         ).fetchone()
 
+    def set_check(self, round_id: int, check: int | None) -> None:
+        """The check on GitHub that shows this round's result."""
+        self.db.execute("UPDATE rounds SET check_id=? WHERE id=?", (check, round_id))
+
+    def stray_checks(self, repo: str) -> list[sqlite3.Row]:
+        """The rounds with a check that no result will end, since the commit was replaced or the pull request closed."""
+        return self.db.execute(
+            "SELECT o.id, o.check_id FROM rounds o JOIN reviews r ON r.id=o.review WHERE r.repo=?"
+            " AND o.check_id IS NOT NULL AND o.reported=0 AND (o.state='superseded' OR r.state<>'open')",
+            (repo,),
+        ).fetchall()
+
+    def mark_reported(self, round_id: int) -> None:
+        self.db.execute("UPDATE rounds SET reported=1 WHERE id=?", (round_id,))
+
     def submit(
         self, review: int, number: int, sha: str, summary: str, findings: list[dict], prior: list[dict]
     ) -> dict:
