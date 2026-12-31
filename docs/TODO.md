@@ -11,15 +11,12 @@ review found are fixed. Nothing here is urgent.
    rewrite in one go.
 2. **Keep state changes in `Store`.** `Service`, the web page and the reviewer's tools also run SQL of their own, so no
    single place shows how a round or review may change. Start with rounds and sessions, together with item 1.
-3. **Numbered database migrations** with SQLite's `PRAGMA user_version`, instead of asking for each column at every start.
-   Do this before the next column is added. The live database has all of today's columns and version 0, so the first
-   numbered step must accept that.
 
 ## Speed
 
-4. **One slow project holds up the others.** One loop does everything in turn: fetching, installing, launching, merging and
-   sending messages. So far it hardly shows: up to 2026-12-30 nearly every round got its reviewer within 30 seconds. An
-   installation may take 5 minutes, though. First give message delivery its own loop. Then give each project a worker, with
+4. **One slow project holds up the others.** One loop does everything in turn: fetching, installing, launching and
+   merging. So far it hardly shows: up to 2026-12-30 nearly every round got its reviewer within 30 seconds. An
+   installation may take 5 minutes, though. Give each project a worker, with
    a limit on how many install at once, and merges in one project still one after the other. `_room`, which hands out the
    reviewers' places, isn't safe for several workers yet.
 
