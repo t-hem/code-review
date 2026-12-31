@@ -16,7 +16,8 @@ from code_review.commands import Commands
 from code_review.config import Config, Project
 from code_review.github import NotMergeable
 from code_review.relay import answer, parse
-from code_review.service import EXTERNAL_AT_ONCE, MAX_SESSIONS, REMIND_AFTER, ROUND_LIMIT, Service
+from code_review.reviewers import EXTERNAL_AT_ONCE, MAX_SESSIONS, REMIND_AFTER, ROUND_LIMIT
+from code_review.service import Service
 from code_review.store import Refused, Store
 from code_review.switchboard import Unknown
 
@@ -743,14 +744,14 @@ def test_a_reviewer_that_cannot_be_stopped_holds_up_nothing_else(w, monkeypatch)
     w.tick()
     assert w.github.merges == [(1, first)]
     w.store.db.execute("UPDATE sessions SET used=0")
-    w.service.stop_idle()
+    w.service.reviewers.stop_idle()
     monkeypatch.setattr(w.board, "stop", stop)
-    w.service.stop_idle()
+    w.service.reviewers.stop_idle()
     assert not w.board.running() and second
 
 
 def test_a_full_house_makes_room_past_a_reviewer_that_cannot_be_stopped(w, monkeypatch):
-    monkeypatch.setattr("code_review.service.MAX_SESSIONS", 2)
+    monkeypatch.setattr("code_review.reviewers.MAX_SESSIONS", 2)
     w.github.passing = False  # reviewed and waiting, but not merged
     for number, name in enumerate(("one", "two"), 1):
         sha = w.commit(name, f"{name}.txt", "1")
@@ -886,11 +887,11 @@ def test_a_closed_review_does_not_wait_for_a_reviewer_that_cannot_be_stopped(w, 
     monkeypatch.setattr(w.board, "stop", refuse)
     w.github.open[1]["state"] = "closed"
     w.tick()
-    w.service.stop_idle()
+    w.service.reviewers.stop_idle()
     state = "SELECT state FROM reviews WHERE id=1"
     assert w.store.db.execute(state).fetchone()["state"] == "closed" and desk.exists()
     monkeypatch.setattr(w.board, "stop", stop)
-    w.service.stop_idle()
+    w.service.reviewers.stop_idle()
     assert not w.board.running() and not desk.exists()
 
 

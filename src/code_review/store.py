@@ -133,6 +133,12 @@ class Store:
             "INSERT INTO reviews(repo,pr,origin,created) VALUES(?,?,?,?)", (repo, pr, origin, time.time())
         ).lastrowid
 
+    def open_reviews(self, repo: str) -> list[sqlite3.Row]:
+        return self.db.execute("SELECT * FROM reviews WHERE repo=? AND state='open'", (repo,)).fetchall()
+
+    def set_state(self, review: int, state: str) -> None:
+        self.db.execute("UPDATE reviews SET state=? WHERE id=?", (state, review))
+
     def review_of(self, repo: str, pr: int) -> sqlite3.Row | None:
         return self.db.execute("SELECT * FROM reviews WHERE repo=? AND pr=?", (repo, pr)).fetchone()
 
@@ -485,10 +491,76 @@ class Store:
             and current["state"] == "clear"
         )
 
+    def fail_round(self, round_id: int) -> None:
+        """No reviewer finished it. A result that came in at the last moment stands."""
+        self.db.execute("UPDATE rounds SET state='failed' WHERE id=? AND state='reviewing'", (round_id,))
+
+    def mark_asked(self, round_id: int, session: int) -> None:
+        """This reviewer has been given this round now."""
+        with self._transaction():
+            now = time.time()
+            self.db.execute("UPDATE rounds SET asked=? WHERE id=?", (now, round_id))
+            self.db.execute("UPDATE sessions SET used=? WHERE id=?", (now, session))
+
+    def mark_reminded(self, round_id: int) -> None:
+        self.db.execute("UPDATE rounds SET reminded=asked WHERE id=?", (round_id,))
+
+    def was_answered(self, review: int, number: int) -> bool:
+        """Whether the author answered findings after this round."""
+        return bool(
+            self.db.execute(
+                "SELECT 1 FROM answers a JOIN rounds o ON o.id=a.round WHERE o.review=? AND o.number=?",
+                (review, number),
+            ).fetchone()
+        )
+
+    def external_rounds(self, since: float) -> int:
+        """How many rounds of other people's pull requests began after this."""
+        return self.db.execute(
+            "SELECT count(*) FROM rounds o JOIN reviews r ON r.id=o.review WHERE r.origin<>? AND o.created>?",
+            (OURS, since),
+        ).fetchone()[0]
+
     def add_session(self, review: int, token: str) -> int:
         return self.db.execute(
             "INSERT INTO sessions(review,token,used) VALUES(?,?,?)", (review, token, time.time())
         ).lastrowid
+
+    def new_session(self, review: int, round_id: int, token: str) -> sqlite3.Row:
+        """A reviewer about to start, which counts as one more attempt at this round."""
+        with self._transaction():
+            made = self.add_session(review, token)
+            self.db.execute("UPDATE rounds SET attempts=attempts+1, asked=NULL WHERE id=?", (round_id,))
+        return self.db.execute("SELECT * FROM sessions WHERE id=?", (made,)).fetchone()
+
+    def session_started(self, session: int, task: str, execution: str | None) -> None:
+        """Switchboard has it. `execution` is the harness's own session, which can become known later."""
+        self.db.execute(
+            "UPDATE sessions SET task=?, session=?, state='active' WHERE id=?", (task, execution, session)
+        )
+
+    def open_session(self, review: int) -> sqlite3.Row | None:
+        """The reviewer this review has now."""
+        return self.db.execute(
+            "SELECT * FROM sessions WHERE review=? AND state<>'ended' ORDER BY id DESC LIMIT 1", (review,)
+        ).fetchone()
+
+    def open_sessions(self) -> list[sqlite3.Row]:
+        """Every reviewer, and whether it is `busy` with a round. Those of other people's code come first, and then the
+        one that was asked longest ago."""
+        return self.db.execute(
+            "SELECT s.*, r.origin, EXISTS(SELECT 1 FROM rounds o WHERE o.review=r.id AND o.state='reviewing') AS busy"
+            " FROM sessions s JOIN reviews r ON r.id=s.review WHERE s.state<>'ended' ORDER BY r.origin=?, s.used",
+            (OURS,),
+        ).fetchall()
+
+    def idle_sessions(self, before: float) -> list[sqlite3.Row]:
+        """The reviewers last asked before this time, and those whose review is `over`."""
+        return self.db.execute(
+            "SELECT s.*, r.state<>'open' AS over FROM sessions s JOIN reviews r ON r.id=s.review"
+            " WHERE s.state='active' AND (s.used<? OR r.state<>'open')",
+            (before,),
+        ).fetchall()
 
     def end_session(self, session: int) -> None:
         self.db.execute("UPDATE sessions SET state='ended' WHERE id=?", (session,))

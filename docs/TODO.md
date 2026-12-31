@@ -11,10 +11,7 @@ Larger work that needs a plan first. Nothing here is urgent.
 
 ## Structure
 
-3. **Split up `service.py`** (over 400 lines). It finds pull requests, runs reviews and merges.
-   One PR for each part. Reviews and merging come last.
-4. **Keep state changes in `Store`.** `Service`, the web page and the reviewer's tools also run SQL of their own, so no
-   single place shows how a round or review may change. Start with rounds and sessions, together with item 3.
+4. **Keep state changes in `Store`.** The reviewer's tools and `relay` still run SQL of their own.
 
 ## Speed
 

@@ -73,7 +73,7 @@ async def work(service: Service, server: Server, poll: float) -> None:
         await asyncio.sleep(0.1)
     while True:
         await asyncio.to_thread(service.tick)
-        await asyncio.to_thread(service.stop_idle)
+        await asyncio.to_thread(service.reviewers.stop_idle)
         await asyncio.sleep(poll)
 
 
