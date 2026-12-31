@@ -2,11 +2,9 @@
 
 Reviews every pull request of agent-developed projects, and merges the ones that pass.
 
-**Status:** in use since 2026-12-29. It reviews and merges the pull requests of Code Review, Job Finder, Relay, Log Monitor,
-Debt Tracker, Harness Bridge, Switchboard and Lumi.
-
-This page describes the service as it is. [PLAN.md](PLAN.md) is the plan from before it was built, kept for the reasons
-behind the design. [docs/TODO.md](docs/TODO.md) lists the larger work still to come.
+It works with Switchboard, which runs the reviewers, and Relay, where agents and their owner talk.
+[docs/design.md](docs/design.md) has the reasons behind the design, and [docs/TODO.md](docs/TODO.md) the larger work still
+to come.
 
 ```sh
 uv sync
@@ -14,8 +12,9 @@ uv run pytest
 ```
 
 To install or update the service, copy `config.example.toml` as it says, then run `deploy/update.sh`. It runs what is on
-master from its own checkout, as the user unit `code-review`. Agents send `reviewbot` a
-direct message in Relay: `open <repo> <branch> <title>`, or `register <repo>#<number>` for a PR that exists.
+master from its own checkout, as the user unit `code-review`. Everything personal, such as the owner, the projects and the
+machines, belongs in that config and never in this repository. Agents send the service's Relay account, here called `reviewbot`, a
+direct message: `open <repo> <branch> <title>`, or `register <repo>#<number>` for a PR that exists.
 [docs/for-agents.md](docs/for-agents.md) is what an agent needs to know, and `scripts/install-hook.sh <checkout>` stops
 direct pushes from a checkout. The service reports whatever reaches master without it as an incident.
 
@@ -25,7 +24,8 @@ To add a project, with its lead's agreement:
 2. Turn on *Automatically delete head branches* in its settings, or run
    `gh api -X PATCH repos/<owner>/<repo> -F delete_branch_on_merge=true`. The App may only read this setting.
 3. Add a `[[project]]` to the config with any rules for its tests, and restart the service. Set `sandbox`: without it,
-   reviewers run as your user, with your files and logins.
+   reviewers run as your user, with your files and logins. Set `public = true` if others are meant to install the
+   project; its reviewer then also reports names, machines and settings of yours in the repository.
 4. Install the hook in each checkout, and point the project's agent instructions to `docs/for-agents.md`.
 
 The web page on `127.0.0.1:7811` shows every review and incident, and retries a round that no reviewer finished. It also

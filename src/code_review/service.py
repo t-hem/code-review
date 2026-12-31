@@ -60,6 +60,15 @@ SANDBOXED = """
 You are in a sandbox without a network. What the tests need was installed beforehand, so don't install or download anything.
 If something can't run in here, say so in the summary. It isn't a defect of the code."""
 
+PUBLIC_RULES = """
+
+Others are meant to install this project, so what belongs to its present owner must not be in the repository: names of
+people and of their agents, logins and account IDs, names of machines and networks, paths in a home folder, lists of their
+own other projects, and defaults that only fit their setup. These belong in local settings, with a placeholder in the
+example. Look in code, messages, tests, comments and documentation, but in a pull request only at what it adds or
+changes. Report them as one medium finding for each kind, or high for a secret or private data. Not findings: the address of
+this repository or of a dependency, a licence or copyright line, and what is only in Git's history or commit data."""
+
 FULL_RULES = """You are the independent reviewer of a whole repository, not of one change. Use the code-review MCP tools:
 get_review_context gives the commit and the findings of earlier full reviews that are still open, and submit_review
 reports your result, once.
@@ -268,7 +277,9 @@ class Service:
         )["id"]
         log.warning("incident %s: %s %s changed without review", number, project.repo, project.base)
         payload = {
-            "text": incident(number, project.repo, project.base, old, new, commits, rewritten),
+            "text": incident(
+                number, project.repo, project.base, old, new, commits, rewritten, self.config.owner
+            ),
             "application": project.application,
         }
         self.outbox.add(f"incident {number}", "relay", payload)
@@ -390,6 +401,8 @@ class Service:
                 prompt += SANDBOXED
                 sandbox = {"sandbox": project.sandbox}
             prompt += trouble
+            if project.public:
+                prompt += PUBLIC_RULES
             if project.rules:
                 prompt += f"\n\nRules for this project, which come first:\n{project.rules.strip()}"
             if round_["focus"]:
@@ -561,12 +574,12 @@ class Service:
             text = (
                 f"{pr} has had {tries} rounds without passing. Please look at the open findings with the author: fix them, "
                 "make the PR smaller, or show why a finding is wrong. "
-                f"After {PAUSE_AT} such rounds it waits for Thomas."
+                f"After {PAUSE_AT} such rounds it waits for {self.config.owner}."
             )
             self._post(project, review, f"stuck r{number}", text, to_author=False)
         elif tries == PAUSE_AT:
             text = (
-                f"@thomas {pr} has had {tries} rounds without passing, so new pushes to it aren't reviewed for now. "
+                f"@{self.config.owner} {pr} has had {tries} rounds without passing, so new pushes to it aren't reviewed for now. "
                 "To allow more rounds, use the button on its web page or send me: "
                 f"continue {project.repo.split('/')[1]}#{review['pr']}"
             )
@@ -859,8 +872,8 @@ class Service:
     def command(self, agent: str, name: str, repo: str, rest: str) -> str:
         """`open`, `register`, `continue`, `retain` or `accept`, already known to come from this agent. Returns the answer for it."""
         if name == "accept":
-            if agent != "thomas":
-                return "Only Thomas can accept a change that skipped review."
+            if agent != self.config.owner:
+                return f"Only {self.config.owner} can accept a change that skipped review."
             return (
                 f"Incident {rest} is closed."
                 if self.accept(int(rest))
@@ -882,8 +895,8 @@ class Service:
         if project is None:
             return f"I don't review {repo}. I review: " + ", ".join(p.repo for p in self.config.projects)
         if name == "continue":
-            if agent != "thomas":
-                return "Only Thomas can allow more rounds."
+            if agent != self.config.owner:
+                return f"Only {self.config.owner} can allow more rounds."
             found = self._one("SELECT id FROM reviews WHERE repo=? AND pr=?", project.repo, int(rest))
             if not found or not self.paused(found["id"]):
                 return f"{project.repo} #{rest} isn't paused."

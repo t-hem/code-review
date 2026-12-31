@@ -1,3 +1,4 @@
+import pathlib
 import sqlite3
 
 import httpx
@@ -17,12 +18,12 @@ def store(tmp_path):
     return Store(str(tmp_path / "t.db"))
 
 
-def pr(login="t-hem", head=1, base=1):
+def pr(login="me-too", head=1, base=1):
     return {"user": {"login": login}, "head": {"repo": {"id": head}}, "base": {"repo": {"id": base}}}
 
 
 def test_origin():
-    trusted = {"T-Hem"}
+    trusted = {"Me-Too"}
     assert origin(pr(), trusted) == OURS
     assert origin(pr("stranger"), trusted) == EXTERNAL
     assert origin(pr(head=2), trusted) == EXTERNAL
@@ -142,7 +143,8 @@ def test_repositories_beside_the_code_are_checked_at_the_start(tmp_path):
     def start(*beside):
         paths = [str(tmp_path / b) for b in beside]
         config = tmp_path / "config.toml"
-        config.write_text(f'app_id = 1\n[[project]]\nrepo = "o/r"\napplication = "R"\nbeside = {paths}\n')
+        project = f'[[project]]\nrepo = "o/r"\napplication = "R"\nbeside = {paths}\n'
+        config.write_text(f'app_id = 1\nowner = "boss"\n{project}')
         return load(config)
 
     assert start("a/lib").projects[0].beside
@@ -177,3 +179,17 @@ def test_a_migration_happens_completely_or_not_at_all(store):
     assert version(store.db) == known + 1 and {"one", "t"} <= tables and "two" not in tables
     with pytest.raises(RuntimeError, match="knows only"):
         migrate(store.db, STEPS)
+
+
+def test_the_config_needs_an_owner(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text("app_id = 7\n")
+    with pytest.raises(ValueError, match="owner"):
+        load(path)
+    path.write_text('app_id = 7\nowner = "boss"\n')
+    assert load(path).owner == "boss"
+
+
+def test_the_example_config_is_valid():
+    example = load(pathlib.Path(__file__).parent.parent / "config.example.toml")
+    assert example.owner and not example.projects[0].public

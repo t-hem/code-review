@@ -14,6 +14,7 @@ class Project:
     full_weekly: bool = True  # review the whole repository every week, if it changed
     merge: bool = True  # false pauses merging and keeps the reviews
     sandbox: str = ""  # the Switchboard sandbox its reviewers run in. Without one they run as you.
+    public: bool = False  # others are meant to install it, so nothing personal belongs in the repository
     install: str = ""  # run in the new clone before each round, in a sandbox that reaches only package sites
     harness: str = "vibe"
     model: str = "glm-5-3"
@@ -26,6 +27,7 @@ class Config:
     app_id: str
     projects: list[Project]
     trusted: set[str] = field(default_factory=set)
+    owner: str = ""  # the person in charge, by Relay name or ID. `load` insists on it.
     external: bool = False  # review other people's pull requests, instead of only announcing them
     external_model: str = "openrouter/z-ai/glm-5.3"
     external_per_day: int = 20  # rounds in all, since anyone can cause one
@@ -63,6 +65,8 @@ def load(path: pathlib.Path) -> Config:
             )
         if missing := [p for p in project.beside if not pathlib.Path(p, ".git").exists()]:
             raise ValueError(f"{project.repo}: no git repository at {', '.join(missing)}")
+    if not raw.get("owner"):
+        raise ValueError("`owner` must be the Relay name of the person in charge")
     if "data" in raw:
         raw["data"] = pathlib.Path(raw["data"]).expanduser()
     return Config(

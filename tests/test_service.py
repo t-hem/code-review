@@ -143,7 +143,7 @@ def w(tmp_path):
         return git(origin, "rev-parse", "HEAD")
 
     def restart():
-        config = Config("7", [Project("o/r", "App")], {"me"}, data=tmp_path / "data")
+        config = Config("7", [Project("o/r", "App")], {"me"}, "boss", data=tmp_path / "data")
         world.store = Store(str(tmp_path / "t.db"))
         trees = Checkouts(tmp_path / "data", lambda repo: None, url=str(origin))
         world.service = Service(config, world.store, world.github, world.board, trees)
@@ -456,9 +456,9 @@ def test_direct_push_opens_one_incident(w):
     assert [[c["sha"] for c in found] for found in incidents(w)] == [[first, second]]
     post = w.outbox()["incident 1"]
     assert post["application"] == "App" and "agent" not in post and first[:7] in post["text"]
-    assert "Only Thomas" in w.service.command("agt_1", "accept", "", "1")
-    assert "is closed" in w.service.command("thomas", "accept", "", "1")
-    assert "no open incident" in w.service.command("thomas", "accept", "", "1")
+    assert "Only boss" in w.service.command("agt_1", "accept", "", "1")
+    assert "is closed" in w.service.command("boss", "accept", "", "1")
+    assert "no open incident" in w.service.command("boss", "accept", "", "1")
 
 
 def test_merges_by_the_service_are_no_incident(w):
@@ -603,7 +603,7 @@ def fail_rounds(w, first, last):
         w.tick()
 
 
-def test_many_rounds_call_the_owner_and_then_wait_for_thomas(w):
+def test_many_rounds_call_the_owner_and_then_wait_for_the_owner(w):
     w.store.db.execute("INSERT INTO authors VALUES('o/r',1,'agt_1')")
     fail_rounds(w, 1, 2)
     assert not [k for k in w.outbox() if "stuck" in k]
@@ -612,15 +612,15 @@ def test_many_rounds_call_the_owner_and_then_wait_for_thomas(w):
     assert len(stuck) == 1 and not stuck[0].get("agent") and stuck[0]["application"] == "App"
     fail_rounds(w, 6, 6)
     paused = [v for k, v in w.outbox().items() if "paused" in k]
-    assert len(paused) == 1 and "@thomas" in paused[0]["text"]
+    assert len(paused) == 1 and "@boss" in paused[0]["text"]
     w.commit("fix", "b.txt", "seven")
     w.tick()
     w.restart()
     w.tick()
     assert w.store.current_round(1)["number"] == 6
-    assert "Only Thomas" in w.service.command("agt_1", "continue", "r", "1")
-    assert "reviewed again" in w.service.command("thomas", "continue", "r", "1")
-    assert "isn't paused" in w.service.command("thomas", "continue", "r", "1")
+    assert "Only boss" in w.service.command("agt_1", "continue", "r", "1")
+    assert "reviewed again" in w.service.command("boss", "continue", "r", "1")
+    assert "isn't paused" in w.service.command("boss", "continue", "r", "1")
     w.tick()
     assert w.store.current_round(1)["number"] == 7
 
@@ -1027,3 +1027,12 @@ def test_an_outage_of_switchboard_does_not_repeat_the_installation(w, monkeypatc
     w.board.tasks["t0"]["end"] = "complete"  # the next reviewer must not get what this one left
     w.tick()
     assert len(installed) == 3 and w.board.launches == 2
+
+
+@pytest.mark.parametrize("public", [True, False])
+def test_reviewers_of_a_public_project_look_for_personal_settings(w, public):
+    w.service.config.projects[:] = [Project("o/r", "App", public=public)]
+    w.commit("fix", "b.txt", "1")
+    w.github.add(1, "fix")
+    w.tick()
+    assert ("Others are meant to install this project" in w.board.tasks["t0"]["prompt"]) is public

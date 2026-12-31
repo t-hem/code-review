@@ -1,0 +1,89 @@
+# Design
+
+Why the service is built the way it is. [README.md](../README.md) says how to run it.
+
+```text
+GitHub  <-- poll PRs, publish check, comment --  Code Review  -- launch, follow up, stop -->  Switchboard
+                                                  |   ^    |
+                             post, mention, files |   |    | SSH, read-only Git inventory
+                                                  v   |    v
+                                                Relay |   the machines with clones
+                                                      |
+                                    submit_review (MCP), called by the reviewer
+```
+
+It is one Python service with SQLite and a small web page, bound to localhost.
+
+| Module | Does |
+| --- | --- |
+| `service` | One pass over every project: notices PRs, runs reviews, merges, watches base branches, and does the weekly work |
+| `store` | The database: reviews, rounds, findings, blocking rules, migrations |
+| `github` | App authentication, polling, check runs, PR comments, opening and merging PRs |
+| `switchboard` | Launches, follows up and stops reviewers |
+| `relay` | Posts with attachments and mentions, and commands by direct message |
+| `outbox` | Messages to Relay and GitHub, retried apart from the reviews |
+| `reviewer_mcp` | The tools a reviewer gets, with a token per review |
+| `checkouts` | A bare mirror per repository and a new clone for every round. Git never runs in a clone after a reviewer had it |
+| `packages` | Installs what a project's tests need, in a sandbox that reaches only package sites |
+| `model_proxy` | The way from a reviewer's sandbox to its model. Switchboard starts it for each session |
+| `hygiene`, `scan` | The weekly look for forgotten work |
+| `account` | The GitHub account, with a token that can only read. Only reports |
+| `web` | The web page |
+
+## Limits it works within
+
+- **GitHub can't protect branches of private repositories on the free plan.** So the service merges, watches each base branch,
+  and reports what got there without it. That stops mistakes, not a determined agent: agents run as their owner's user, and
+  the pre-push hook can be skipped.
+- **Polling**, since webhooks would need a public address.
+- **The GitHub App** needs checks, pull requests, contents and workflows (write), and commit statuses and metadata (read).
+  Workflows, because GitHub otherwise refuses to let an App merge a PR that changes a workflow file.
+- **Relay doesn't recognize a repeated post.** After an unclear answer the service looks for its own marker in the channel.
+
+## Reviewers
+
+- A reviewer starts in a neutral folder and gets the checkout as a path to read. Started inside the checkout, Vibe would
+  load the PR's own `AGENTS.md`, so a PR could instruct its reviewer.
+- Switchboard's `report_result` ends the task and with it any follow-up, so each round is reported through our own
+  `submit_review`. It can be repeated safely, and it names the round and the commit.
+- Vibe can't be interrupted. A push during a review waits for the turn to end.
+- With `sandbox` set, two things lead out of the reviewer's sandbox: our MCP tools, and `model_proxy`, which passes on
+  requests to the model and adds the Vibe login outside. The login itself, SSH keys, local services and other files are not
+  in there. `packages` installs what the tests need beforehand.
+- Without it, the reviewer runs as your user with a full shell. It can read your credentials and the service's own keys.
+
+## Rounds
+
+A round is `reviewing`, then `clear`, `changes_requested`, `superseded` or `failed`.
+
+- The check on GitHub passes only for the exact commit reviewed, and only from a valid `submit_review`.
+- A push during a review replaces the round. Its findings are kept, and it approves nothing.
+- A crash or timeout gets one more reviewer. Then the round has failed: the check stays blocked and the web page offers a retry.
+- The service numbers the findings (`CR-001`) and applies the blocking rules, not the reviewer. A result that says nothing
+  about an earlier open finding is refused.
+- Critical and high findings block. After 3 unsuccessful rounds the project's contact is asked to help. After 6, new pushes
+  wait until the owner allows more.
+
+## Merging
+
+- It merges when the review of the current head is clear, the other checks pass and there is no conflict. The call names
+  the reviewed commit, so GitHub refuses it if the branch moved.
+- If the base changed files that the PR also touches, the combined result is reviewed first.
+- It uses merge commits, so each step of the base branch is one merge by the service and anything else stands out.
+- It never deploys. The author is told, and updates checkouts and restarts services.
+
+## Pull requests from other people
+
+A PR is ours only if its branch is in the repository itself and its author is in `trusted`, or the service opened it for an
+agent. Everything else, and anything uncertain, is external.
+
+- The origin is stored with the review when it starts and can't change later. The merger itself refuses external reviews.
+- The text of external code could instruct a reviewer, so it must not reach one with a shell. These reviews use Pi with
+  nothing but our tools, which read the commit from Git's storage. The code is never written out as files or run.
+- The report goes on the PR only, because agents act on what they read in Relay. The post there has the verdict and a link.
+- Anyone can open a PR, so all external reviews together have a daily limit.
+
+## Changes that bypassed review
+
+The service remembers a commit for each base branch and checks every new step against its own merges. Anything else, a force
+push included, opens one incident and tells the project's contact. The owner closes it. Nothing is ever reverted.

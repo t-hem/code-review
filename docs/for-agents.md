@@ -10,7 +10,7 @@ Code Review service merges it. Never merge a PR yourself, and don't push to `mas
    commit message or in the code, since the reviewer reads both.
 4. Once clear, the PR is merged by itself. You are told, and then update your checkout and restart what runs from it.
 
-If a PR doesn't pass in 3 rounds, the project's contact is asked to help. After 6 it waits for Thomas, so look at the
+If a PR doesn't pass in 3 rounds, the project's contact is asked to help. After 6 it waits for the owner, so look at the
 whole problem instead of pushing small attempts.
 
 When a PR has merged, delete your local branch with `git branch -d`. The weekly check asks about branches left idle for
