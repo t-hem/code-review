@@ -16,7 +16,7 @@ It is one Python service with SQLite and a small web page, bound to localhost.
 
 | Module | Does |
 | --- | --- |
-| `service` | One pass over every project: notices PRs, runs reviews, merges, watches base branches, and does the weekly work |
+| `service` | One pass over every project: notices PRs, runs reviews, merges and watches base branches. Also answers commands |
 | `store` | The database: reviews, rounds, findings, blocking rules, migrations |
 | `github` | App authentication, polling, check runs, PR comments, opening and merging PRs |
 | `switchboard` | Launches, follows up and stops reviewers |
@@ -26,7 +26,8 @@ It is one Python service with SQLite and a small web page, bound to localhost.
 | `checkouts` | A bare mirror per repository and a new clone for every round. Git never runs in a clone after a reviewer had it |
 | `packages` | Installs what a project's tests need, in a sandbox that reaches only package sites |
 | `model_proxy` | The way from a reviewer's sandbox to its model. Switchboard starts it for each session |
-| `hygiene`, `scan` | The weekly look for forgotten work |
+| `weekly` | What is due every week: accepted risks, forgotten work and the full reviews |
+| `hygiene`, `scan` | Find the forgotten work |
 | `account` | Reads the GitHub account, with a token that can only read |
 | `account_watch` | Says in Relay what needs a look there, every hour and every week. Never changes anything |
 | `web` | The web page |

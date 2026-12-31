@@ -445,6 +445,43 @@ class Store:
     def kept_codespaces(self, now: float) -> set[str]:
         return {r["name"] for r in self.db.execute("SELECT name FROM kept_codespaces WHERE until>?", (now,))}
 
+    def checked(self, due: str) -> set[str]:
+        """The repositories that this run has looked at for forgotten work."""
+        return {r["repo"] for r in self.db.execute("SELECT repo FROM checkups WHERE due=?", (due,))}
+
+    def save_checkup(self, repo: str, due: str, result: dict) -> None:
+        self.db.execute(
+            "INSERT OR IGNORE INTO checkups(repo,due,at,result) VALUES(?,?,?,?)",
+            (repo, due, time.time(), json.dumps(result)),
+        )
+
+    def last_checkup(self, repo: str) -> dict | None:
+        row = self.db.execute(
+            "SELECT result FROM checkups WHERE repo=? ORDER BY id DESC LIMIT 1", (repo,)
+        ).fetchone()
+        return json.loads(row["result"]) if row else None
+
+    def started_full(self, due: str) -> set[str]:
+        """The repositories whose full review of this week has begun."""
+        return {r["repo"] for r in self.db.execute("SELECT repo FROM weekly_full WHERE due=?", (due,))}
+
+    def mark_started_full(self, repo: str, due: str) -> None:
+        self.db.execute("INSERT OR IGNORE INTO weekly_full VALUES(?,?)", (repo, due))
+
+    def retained(self, repo: str) -> list[tuple[str, str]]:
+        """The branches to leave alone, each with the commit it had when somebody asked."""
+        rows = self.db.execute("SELECT branch, sha FROM retained WHERE repo=?", (repo,))
+        return [(r["branch"], r["sha"]) for r in rows]
+
+    def retain(self, repo: str, branch: str, sha: str, agent: str) -> None:
+        self.db.execute(
+            "INSERT OR IGNORE INTO retained(repo,branch,sha,agent,at) VALUES(?,?,?,?,?)",
+            (repo, branch, sha, agent, time.time()),
+        )
+
+    def release(self, retained: int) -> None:
+        self.db.execute("DELETE FROM retained WHERE id=?", (retained,))
+
     def _check(self, review: int, findings: list[dict], prior: list[dict]) -> None:
         if any(f["severity"] not in SEVERITIES for f in findings):
             raise Refused("severity must be one of: " + ", ".join(SEVERITIES))

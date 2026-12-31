@@ -169,7 +169,7 @@ def build(service: Service) -> Starlette:
                 rows.append([escape(r["repo"]), escape(i["where"]), escape(what), since, escape(i["risk"])])
         heads = ["Repository", "Where", "What", "Last active", "At risk"]
         body += table(heads, rows, "Nothing found.") if body else '<p class="dim">Not checked yet.</p>'
-        body += button("/checkup", "Check now") if not service.checkup_wanted else "<p>Checking…</p>"
+        body += button("/checkup", "Check now") if not service.weekly.wanted else "<p>Checking…</p>"
         kept = [
             [escape(r["repo"]), escape(r["branch"]), f"<code>{r['sha'][:7]}</code>", when(r["at"])]
             + [button(f"/retained/{r['id']}/stop", "Stop keeping")]
@@ -275,13 +275,13 @@ def build(service: Service) -> Starlette:
     def checkup(request: Request):
         if not same_site(request):
             return refuse("Use the button on the page.", 403)
-        service.checkup_wanted = True
+        service.weekly.wanted = True
         return RedirectResponse("/", 303)
 
     def stop_keeping(request: Request):
         if not same_site(request):
             return refuse("Use the button on the page.", 403)
-        service.store.db.execute("DELETE FROM retained WHERE id=?", (request.path_params["id"],))
+        service.store.release(request.path_params["id"])
         return RedirectResponse("/", 303)
 
     def accept(request: Request):
