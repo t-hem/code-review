@@ -32,13 +32,13 @@ The web page on `127.0.0.1:7811` shows every review and incident, and retries a 
 starts a review of a whole repository, which goes to the project's contact in Relay and never approves a PR. It has
 no login, so serve it to a private network only.
 
-Every week (`weekly`) the service reviews each repository that changed, and looks for forgotten work: branches, pull
-requests and worktrees untouched for two weeks, on GitHub and in the clones on `hosts`. It changes nothing there. The
-project's contact gets the list with what would be lost, and a host that didn't answer is named. `retain <repo> <branch>`
+Every week (`weekly`) the service reviews each repository, changed or not, since one review seldom finds everything
+(`full_weekly = false` leaves a project out). It also looks for forgotten work: branches, pull requests and worktrees
+untouched for two weeks, on GitHub and in the clones on `hosts`. It changes nothing there. The project's contact gets the list with what would be lost, and a host that didn't answer is named. `retain <repo> <branch>`
 to `reviewbot` keeps a branch out of the list for good. The check also turns GitHub's automatic deletion of merged
 branches back on if it finds it off. *Check now* on the web page runs it at once.
 
-A finding of a full review can be left alone on purpose with `accept risk <repo> <finding> <reason>` to `reviewbot`.
+A finding of a full review of the base branch can be left alone on purpose with `accept risk <repo> <finding> <reason>` to `reviewbot`.
 Reviewers don't report it again. The owner gets every accepted risk in the weekly run, new ones first, and can reopen one on
 the web page. What the weekly run posts goes to `weekly_channel` in Relay.
 

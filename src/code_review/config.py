@@ -11,7 +11,7 @@ class Project:
     repo: str
     application: str  # as Relay knows it, to find the contact
     base: str = "master"
-    full_weekly: bool = True  # review the whole repository every week, if it changed
+    full_weekly: bool = True  # review the whole repository every week, changed or not
     merge: bool = True  # false pauses merging and keeps the reviews
     sandbox: str = ""  # the Switchboard sandbox its reviewers run in. Without one they run as you.
     public: bool = False  # others are meant to install it, so nothing personal belongs in the repository

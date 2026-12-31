@@ -135,9 +135,9 @@ def test_only_the_author_is_mentioned():
 
 def test_another_channel_and_people_by_name_without_a_mention(outbox):
     relay = FakeRelay("no_answer")
-    said = {"text": "kept by agt_1 and agt_2", "people": ["agt_1", "agt_2"], "channel": "#weekly"}
+    said = {"text": "kept by agt_1 and agt_12", "people": ["agt_1", "agt_12"], "channel": "#weekly"}
     outbox.add("k", "relay", said)
     flush(outbox, relay, 2)
     (sent,) = relay.posts
-    assert sent["channel"] == "#weekly" and sent["message"] == "kept by Robin and agt_2\n[k]"
+    assert sent["channel"] == "#weekly" and sent["message"] == "kept by Robin and agt_12\n[k]"
     assert relay.looked == ["#weekly"]
