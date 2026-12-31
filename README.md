@@ -49,3 +49,7 @@ again after an update of Pi, Harness Bridge or Switchboard.
 `scripts/vibe_trial.py` proves a multi-round reviewer through a real Switchboard. It passed on 2026-12-29 with Vibe 3.2.9
 and GLM 5.3. Run it again after an update of Vibe, Harness Bridge or Switchboard. It needs the task intake key in
 `~/.config/code-review/intake-key` (mode 600).
+
+## License
+
+[MIT](LICENSE)
