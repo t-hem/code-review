@@ -1,7 +1,10 @@
 # Code Review: implementation plan
 
+> This is the original plan and is no longer updated. Parts of it describe the state before the service was built.
+> [README.md](README.md) describes the service as it is, and [docs/TODO.md](docs/TODO.md) what is still to come.
+
 Approved by Thomas, 2026-12-29. Based on the agent handoff and on the Switchboard, Relay and Harness Bridge code as of that day.
-@Sentry and @Wren answered the contract questions from their code. The multi-round flow has not been run yet.
+@Sentry and @Wren answered the contract questions from their code.
 
 ## Decisions (Thomas, 2026-12-29)
 
