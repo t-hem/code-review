@@ -104,7 +104,7 @@ def build(service: Service) -> Starlette:
                 state = tone(last["state"], FULL_WORDS[last["state"]])
             elif r["state"] != "open":
                 state = tone(r["state"], r["state"].capitalize())
-            elif service.paused(r["id"]):
+            elif service.store.paused(r["id"]):
                 state = tone("failed", "Paused after too many rounds")
             else:
                 state = tone(last["state"], WORDS[last["state"]]) if last else "Waiting"
@@ -196,7 +196,7 @@ def build(service: Service) -> Starlette:
             body += "<p>No reviewer finished this round, so the PR is blocked.</p>" + button(
                 f"/reviews/{number}/retry", "Try again"
             )
-        if r["state"] == "open" and service.paused(number):
+        if r["state"] == "open" and service.store.paused(number):
             body += "<p>Too many rounds without passing, so new pushes aren't reviewed.</p>"
             body += button(f"/reviews/{number}/continue", "Allow more rounds")
         rounds = [
@@ -253,7 +253,7 @@ def build(service: Service) -> Starlette:
         if not same_site(request):
             return refuse("Use the button on the page.", 403)
         number = request.path_params["id"]
-        if not service.paused(number):
+        if not service.store.paused(number):
             return refuse("This review isn't paused.", 409)
         service.store.resume(number)
         return RedirectResponse(f"/reviews/{number}", 303)
@@ -287,7 +287,7 @@ def build(service: Service) -> Starlette:
     def accept(request: Request):
         if not same_site(request):
             return refuse("Use the button on the page.", 403)
-        if not service.accept(request.path_params["id"]):
+        if not service.store.accept_incident(request.path_params["id"]):
             return refuse("This incident is already closed.", 409)
         return RedirectResponse("/", 303)
 

@@ -7,6 +7,7 @@ import pytest
 
 from code_review import account
 from code_review.account import Account, inspect
+from code_review.commands import Commands
 from code_review.config import Config, Project
 from code_review.relay import parse
 from code_review.service import Service
@@ -82,6 +83,7 @@ def service(github, tmp_path):
         ]
 
     made.hour = hour
+    made.command = Commands(config, store, None, made.weekly, made.account).run
     return made
 
 

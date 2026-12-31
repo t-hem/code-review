@@ -12,6 +12,7 @@ from relay_client import RelayClient
 
 from .account import Account
 from .checkouts import Checkouts
+from .commands import Commands
 from .config import HOME, load
 from .github import GitHub
 from .outbox import Handler, Outbox
@@ -97,6 +98,7 @@ async def main() -> None:
     # A token that can only read the account. Without one, its codespaces and billing aren't checked.
     person = Account(secret("account-token")) if (HOME / "account-token").exists() else None
     service = Service(config, store, github, board, trees, person)
+    commands = Commands(config, store, github, service.weekly, service.account)
     server = Server(build_app(store, config.port, trees), config.port)
     web = Server(build_web(service), config.web_port, lifespan="off")
     relay = RelayClient(config.relay, secret("relay-token"))
@@ -125,7 +127,7 @@ async def main() -> None:
 
     async def command(agent: str, name: str, repo: str, rest: str) -> str:
         try:
-            return await asyncio.to_thread(service.command, agent, name, repo, rest)
+            return await asyncio.to_thread(commands.run, agent, name, repo, rest)
         except httpx.HTTPError as error:
             log.warning("a command failed: %s", error)
             return "GitHub didn't accept that or didn't answer. Check the repository and try again."

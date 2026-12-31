@@ -16,11 +16,12 @@ It is one Python service with SQLite and a small web page, bound to localhost.
 
 | Module | Does |
 | --- | --- |
-| `service` | One pass over every project: notices PRs, runs reviews, merges and watches base branches. Also answers commands |
+| `service` | One pass over every project: notices PRs, runs reviews, merges and watches base branches |
 | `store` | The database: reviews, rounds, findings, blocking rules, migrations |
 | `github` | App authentication, polling, check runs, PR comments, opening and merging PRs |
 | `switchboard` | Launches, follows up and stops reviewers |
-| `relay` | Posts with attachments and mentions, and commands by direct message |
+| `relay` | Posts with attachments and mentions, and reads direct messages |
+| `commands` | Carries out what those messages ask for |
 | `outbox` | Messages to Relay and GitHub, retried apart from the reviews |
 | `reviewer_mcp` | The tools a reviewer gets, with a token per review |
 | `checkouts` | A bare mirror per repository and a new clone for every round. Git never runs in a clone after a reviewer had it |
