@@ -3,6 +3,8 @@ name = "code-review"
 version = "0.0.1"
 description = "Reviews every pull request of agent-developed projects"
 requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = ["httpx>=0.28", "mcp>=1.20,<2", "pyjwt[crypto]>=2.10", "relay-client", "uvicorn>=0.34"]
 
 [tool.uv.sources]
