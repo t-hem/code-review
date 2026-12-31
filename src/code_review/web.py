@@ -183,10 +183,10 @@ def build(service: Service) -> Starlette:
 
     def review(request: Request) -> HTMLResponse:
         number = request.path_params["id"]
-        found = query("SELECT * FROM reviews WHERE id=?", number)
-        if not found:
+        r = service.store.review(number)
+        if r is None:
             return page("Not found", '<p>There is no such review. <a href="/">All reviews</a></p>', 404)
-        r, last = found[0], service.store.current_round(number)
+        last = service.store.current_round(number)
         title, words = subject(r), WORDS if r["pr"] else FULL_WORDS
         body = f'<p><a href="/">All reviews</a></p><h1>{escape(title)}</h1>'
         if r["pr"]:

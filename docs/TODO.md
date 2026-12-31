@@ -9,20 +9,16 @@ Larger work that needs a plan first. Nothing here is urgent.
 2. **Assumptions in the code:** Linux with systemd, Vibe as the sandboxed reviewer and its model's host in `model_proxy`.
    Say so in the README, or make them settings.
 
-## Structure
-
-4. **Keep state changes in `Store`.** The reviewer's tools and `relay` still run SQL of their own.
-
 ## Speed
 
-5. **One slow project holds up the others.** One loop does everything in turn: fetching, installing, launching and merging.
+3. **One slow project holds up the others.** One loop does everything in turn: fetching, installing, launching and merging.
    So far it hardly shows, since nearly every round gets its reviewer within 30 seconds. An installation may take 5 minutes,
    though. Give each project a worker, with a limit on how many install at once, and merges in one project still one after
    the other. `_room`, which hands out the reviewers' places, isn't safe for several workers yet.
 
 ## Security
 
-6. **The web page has no login.** Whoever can open it can do what only the owner can do in Relay. That is fine on a private
+4. **The web page has no login.** Whoever can open it can do what only the owner can do in Relay. That is fine on a private
    network with one user. It needs a login before anyone else gets access.
 
 ## Maybe
