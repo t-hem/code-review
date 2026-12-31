@@ -149,6 +149,31 @@ class Store:
     def set_author(self, repo: str, pr: int, agent: str) -> None:
         self.db.execute("INSERT OR REPLACE INTO authors VALUES(?,?,?)", (repo, pr, agent))
 
+    def watched(self, repo: str) -> str | None:
+        """Where the base branch was when we last looked."""
+        row = self.db.execute("SELECT sha FROM watched WHERE repo=?", (repo,)).fetchone()
+        return row["sha"] if row else None
+
+    def watch(self, repo: str, sha: str) -> None:
+        self.db.execute("INSERT OR REPLACE INTO watched VALUES(?,?)", (repo, sha))
+
+    def add_merge(self, repo: str, sha: str, review: int) -> None:
+        self.db.execute("INSERT OR IGNORE INTO merges VALUES(?,?,?,?)", (repo, sha, review, time.time()))
+
+    def merges(self, repo: str) -> set[str]:
+        """The commits that we put on the base branch."""
+        return {r["sha"] for r in self.db.execute("SELECT sha FROM merges WHERE repo=?", (repo,))}
+
+    def add_incident(self, repo: str, old: str, new: str, rewritten: bool, commits: list[dict]) -> int:
+        """Record a change that skipped review and return its number. The same change again keeps the first one."""
+        self.db.execute(
+            "INSERT OR IGNORE INTO incidents(repo,old,new,rewritten,commits,at) VALUES(?,?,?,?,?,?)",
+            (repo, old, new, rewritten, json.dumps(commits), time.time()),
+        )
+        return self.db.execute(
+            "SELECT id FROM incidents WHERE repo=? AND old=? AND new=?", (repo, old, new)
+        ).fetchone()["id"]
+
     def accept_incident(self, incident: int) -> bool:
         """Close it, since the owner is fine with the change. False if it isn't open."""
         done = self.db.execute(

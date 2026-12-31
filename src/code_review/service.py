@@ -1,6 +1,5 @@
 """One pass over every project: notice pull requests, get each new commit reviewed, report, and merge."""
 
-import json
 import logging
 import pathlib
 import secrets
@@ -12,12 +11,13 @@ import httpx
 from . import instructions, packages
 from .account import Account
 from .account_watch import AccountWatch
+from .base_watch import BaseWatch
 from .checkouts import Checkouts
 from .config import Config, Project
 from .github import GitHub, NotMergeable
 from .origin import OURS, origin
 from .outbox import Outbox
-from .report import comment, full, incident, markdown, people, post
+from .report import comment, full, markdown, people, post
 from .reviewer_mcp import READ, REPORT
 from .store import PAUSE_AT, Store
 from .switchboard import Busy, Switchboard, Unknown
@@ -68,8 +68,9 @@ class Service:
     ):
         self.config, self.store, self.github, self.board, self.trees = config, store, github, board, trees
         self.outbox = Outbox(store)
-        self.account = AccountWatch(config, store, self.outbox, person)
-        self.weekly = Weekly(config, store, self.outbox, github, trees, self.account, self.start_full)
+        self.base_watch = BaseWatch(config, store, self.outbox, github, trees)
+        self.account_watch = AccountWatch(config, store, self.outbox, person)
+        self.weekly = Weekly(config, store, self.outbox, github, trees, self.account_watch, self.start_full)
         # By round: the session that a workspace was prepared for, and what `_place` returned.
         self._ready: dict[int, tuple[int, pathlib.Path, str]] = {}
 
@@ -94,7 +95,7 @@ class Service:
             with _contained(f"{project.repo} {review['branch']}"):
                 self._full(project, review)
         self._cancel_checks(project)
-        self._guard(project)
+        self.base_watch.look(project)
 
     def _pull(self, project: Project, pull: dict) -> None:
         repo, number, head = project.repo, pull["number"], pull["head"]["sha"]
@@ -190,39 +191,6 @@ class Service:
             )
         self._run("UPDATE rounds SET reported=1 WHERE id=?", round_["id"])
         self._finish(project, review, "done")
-
-    def _guard(self, project: Project) -> None:
-        """Notice whatever reached the base branch without us. It starts from where the branch is when first seen."""
-        tip = self.trees.tip(project.repo, project.base)
-        seen = self._one("SELECT sha FROM watched WHERE repo=?", project.repo)
-        if seen and seen["sha"] != tip:
-            steps = self.trees.steps(project.repo, seen["sha"], tip)
-            ours = {r["sha"] for r in self._all("SELECT sha FROM merges WHERE repo=?", project.repo)}
-            strange = [
-                step
-                for step in steps or []
-                if step["sha"] not in ours and not self.github.merged_by_us(project.repo, step["sha"])
-            ]
-            if steps is None or strange:
-                self._incident(project, seen["sha"], tip, strange, rewritten=steps is None)
-        self._run("INSERT OR REPLACE INTO watched VALUES(?,?)", project.repo, tip)
-
-    def _incident(self, project: Project, old: str, new: str, commits: list[dict], rewritten: bool) -> None:
-        self._run(
-            "INSERT OR IGNORE INTO incidents(repo,old,new,rewritten,commits,at) VALUES(?,?,?,?,?,?)",
-            *(project.repo, old, new, rewritten, json.dumps(commits), time.time()),
-        )
-        number = self._one(
-            "SELECT id FROM incidents WHERE repo=? AND old=? AND new=?", project.repo, old, new
-        )["id"]
-        log.warning("incident %s: %s %s changed without review", number, project.repo, project.base)
-        payload = {
-            "text": incident(
-                number, project.repo, project.base, old, new, commits, rewritten, self.config.owner
-            ),
-            "application": project.application,
-        }
-        self.outbox.add(f"incident {number}", "relay", payload)
 
     # -- reviewing ----------------------------------------------------------------------------
 
@@ -566,9 +534,7 @@ class Service:
         self._merged(project, review, merged)
 
     def _merged(self, project: Project, review, merged: str) -> None:
-        self._run(
-            "INSERT OR IGNORE INTO merges VALUES(?,?,?,?)", project.repo, merged, review["id"], time.time()
-        )
+        self.store.add_merge(project.repo, merged, review["id"])
         text = (
             f"{project.repo} #{review['pr']} is merged into {project.base} as `{merged[:7]}`. "
             "Update your checkout, and restart what runs from it if needed. Code Review doesn't deploy."

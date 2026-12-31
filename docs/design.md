@@ -16,8 +16,9 @@ It is one Python service with SQLite and a small web page, bound to localhost.
 
 | Module | Does |
 | --- | --- |
-| `service` | One pass over every project: notices PRs, runs reviews, merges and watches base branches |
+| `service` | One pass over every project: notices PRs, runs reviews, and merges |
 | `store` | The database: reviews, rounds, findings, blocking rules, migrations |
+| `base_watch` | Reports what got onto a base branch without review |
 | `instructions` | What a new reviewer is told |
 | `github` | App authentication, polling, check runs, PR comments, opening and merging PRs |
 | `switchboard` | Launches, follows up and stops reviewers |

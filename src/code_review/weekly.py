@@ -36,11 +36,11 @@ class Weekly:
         outbox: Outbox,
         github: GitHub,
         trees: Checkouts,
-        account: AccountWatch,
+        account_watch: AccountWatch,
         start_full: Callable,
     ):
         self.config, self.store, self.outbox, self.github, self.trees = config, store, outbox, github, trees
-        self.account, self.start_full = account, start_full
+        self.account_watch, self.start_full = account_watch, start_full
         self.wanted = False  # somebody asked for a check now
         self._again = 0.0
         if config.weekly:
@@ -76,7 +76,7 @@ class Weekly:
     def checkup(self, due: str, channel: str = "") -> None:
         """Look for forgotten work in the account and every project. `due` names this run."""
         try:
-            self.account.report(due, channel)
+            self.account_watch.report(due, channel)
         except Exception:
             log.exception("the weekly check of the GitHub account failed")
         kept = {p.repo: self.store.retained(p.repo) for p in self.config.projects}
