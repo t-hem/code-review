@@ -49,6 +49,7 @@ class Config:
     switchboard: str = "http://127.0.0.1:7777"
     relay: str = "http://127.0.0.1:7788"
     channel: str = "#general"
+    weekly_channel: str = ""  # for what the weekly run finds. Without one it goes to `channel`.
 
 
 def load(path: pathlib.Path) -> Config:

@@ -14,6 +14,7 @@ from starlette.responses import Response
 from starlette.routing import Route
 
 from .checkouts import Checkouts
+from .origin import OURS
 from .store import Refused, Store
 
 REPORT = ["get_review_context", "submit_review"]
@@ -62,16 +63,21 @@ def build(store: Store, port: int, trees: Checkouts | None = None) -> FastMCP:
 
     @server.tool()
     def get_review_context(ctx: Context) -> dict:
-        """The commit to review now, and the earlier findings that are still open."""
+        """The commit to review now, the earlier findings that are still open, and problems left alone on purpose."""
         review = review_of(ctx)
         current = store.current_round(review)
         if current is None:
             raise ToolError("No commit is waiting for review")
+        about = store.db.execute("SELECT * FROM reviews WHERE id=?", (review,)).fetchone()
+        # A stranger's reviewer writes in public, so it doesn't hear of them. Only a full review can answer their IDs.
+        known = store.accepted(about["repo"]) if about["origin"] == OURS else []
+        told = ("severity", "title", "location", "reason") + (() if about["pr"] else ("id",))
         return {
             "round": current["number"],
             "sha": current["sha"],
             "state": current["state"],
             "open_findings": store.open_findings(review),
+            "accepted_risks": [{k: risk[k] for k in told} for risk in known],
         }
 
     @server.tool()
@@ -81,7 +87,7 @@ def build(store: Store, port: int, trees: Checkouts | None = None) -> FastMCP:
         """Report the result of one round. Call it once per round, with the round and sha from get_review_context.
 
         `findings` holds new findings only; the service numbers them. `prior` gives every earlier open finding, by
-        its ID, a disposition and a note saying what you checked. Repeating the same call is safe.
+        its ID, a disposition and a note saying what you checked. An accepted risk needs none, but can be resolved. Repeating the same call is safe.
         """
         try:
             return store.submit(

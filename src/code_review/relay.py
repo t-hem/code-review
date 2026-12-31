@@ -12,6 +12,7 @@ log = logging.getLogger("code_review")
 
 COMMAND = re.compile(
     r"(open)\s+([\w./-]+)\s+([\w./-]+(?:\s+.+)?)|(register)\s+([\w./-]+?)\s*#(\d+)|(accept)\s+incident()\s+(\d+)"
+    r"|(accept\s+risk)\s+([\w./-]+)\s+(CR-\d+\s+.+)"
     r"|(retain)\s+(codespace)\s+([\w.-]+\s+\d+)"
     r"|(continue)\s+([\w./-]+?)\s*#(\d+)|(retain)\s+([\w./-]+)\s+([\w./-]+)",
     re.IGNORECASE,
@@ -20,6 +21,7 @@ HELP = (
     "Send one of these as a direct message:\n"
     "open <repo> <branch> <title>   opens a PR for a branch you pushed\n"
     "register <repo>#<number>   tells me a PR is yours\n"
+    "accept risk <repo> <finding> <reason>   leaves a finding of a full review alone on purpose\n"
     "retain <repo> <branch>   keeps an old branch out of the weekly check\n"
     "retain codespace <name> <days>   stops the warnings about a codespace for that long"
 )
@@ -30,7 +32,7 @@ def parse(line: str) -> tuple[str, str, str] | None:
     if not match:
         return None
     name, repo, rest = [g for g in match.groups() if g is not None]
-    return name.lower(), repo, rest
+    return " ".join(name.lower().split()), repo, rest
 
 
 class Poster:
@@ -38,14 +40,18 @@ class Poster:
         self.relay, self.channel = relay, channel
 
     async def send(self, key: str, payload: dict, maybe_sent: bool) -> str:
-        """An outbox handler. Mentions `agent`, or the contact of `application` if there is no agent."""
+        """An outbox handler. Mentions `agent`, or the contact of `application` if there is no agent. The IDs in
+        `people` are shown as names, without telling them."""
+        channel = payload.get("channel") or self.channel
         marker = f"[{key}]"
-        if maybe_sent and (found := await self._find(marker)):
+        if maybe_sent and (found := await self._find(channel, marker)):
             return found
         agent = payload.get("agent")
         mention = f"@{await self._name(agent)}" if agent else await self._contact(payload)
+        for person in payload.get("people", []):
+            payload = payload | {"text": payload["text"].replace(person, await self._name(person))}
         text = " ".join(part for part in (mention, payload["text"]) if part)
-        arguments = {"channel": self.channel, "message": f"{text}\n{marker}"}
+        arguments = {"channel": channel, "message": f"{text}\n{marker}"}
         if payload.get("file"):
             try:
                 upload = await self.relay.upload(payload["file"].encode(), payload["name"])
@@ -62,7 +68,7 @@ class Poster:
             # Best effort: the author still finds the post when their session is back.
             note = f"{contact} The author can't be woken right now. Can you see to this?\n{marker}"
             await self.relay.call_tool(
-                "post_to_channel", {"channel": self.channel, "message": note, "reply_to": posted}
+                "post_to_channel", {"channel": channel, "message": note, "reply_to": posted}
             )
         return str(posted)
 
@@ -78,9 +84,9 @@ class Poster:
         found = await self.relay.call_tool("get_application_contact", {"application": payload["application"]})
         return found.data.get("mention") if not found.is_error else None
 
-    async def _find(self, marker: str) -> str | None:
+    async def _find(self, channel: str, marker: str) -> str | None:
         """Whether an earlier attempt arrived. Raises if Relay can't say, so that nothing is sent twice."""
-        arguments = {"recipient_or_channel": self.channel, "limit": 200}
+        arguments = {"recipient_or_channel": channel, "limit": 200}
         history = await self.relay.call_tool("get_conversation_history", arguments)
         if history.is_error:
             raise RelayUnavailable(str(history))

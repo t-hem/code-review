@@ -4,6 +4,7 @@ owner = "your-relay-name"  # as in Relay. Only this person may accept incidents 
 trusted = ["your-login"]  # whose own PRs may be merged
 external = false  # true reviews other people's PRs with a reviewer that has no shell. They are never merged.
 # weekly = "Sun 22:00"  # full reviews of what changed, and the check for forgotten work. "" turns both off.
+# weekly_channel = "#weekly"  # in Relay, for what that run finds. Otherwise it goes to the usual channel.
 # idle_days = 14
 # hosts = ["machine", "other"]  # SSH names of the machines whose clones are checked, this one included
 # With a file account-token (a fine-grained GitHub token that can only read: Actions, Codespaces, and Plan) the service

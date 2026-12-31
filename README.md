@@ -38,6 +38,10 @@ project's contact gets the list with what would be lost, and a host that didn't 
 to `reviewbot` keeps a branch out of the list for good. The check also turns GitHub's automatic deletion of merged
 branches back on if it finds it off. *Check now* on the web page runs it at once.
 
+A finding of a full review can be left alone on purpose with `accept risk <repo> <finding> <reason>` to `reviewbot`.
+Reviewers don't report it again. The owner gets every accepted risk in the weekly run, new ones first, and can reopen one on
+the web page. What the weekly run posts goes to `weekly_channel` in Relay.
+
 With `external = true`, other people's pull requests are reviewed too, by a reviewer without a shell, and never merged.
 `scripts/external_trial.py` tries to trick that reviewer. It passed on 2026-12-29 with Pi 1.12.0 and GLM 5.3. Run it
 again after an update of Pi, Harness Bridge or Switchboard.

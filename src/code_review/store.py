@@ -60,9 +60,15 @@ CREATE TABLE IF NOT EXISTS outbox(
   attempts INTEGER NOT NULL DEFAULT 0, due REAL NOT NULL DEFAULT 0, ref TEXT, error TEXT);
 """
 
+SECOND = """
+CREATE TABLE risks(
+  finding INTEGER PRIMARY KEY REFERENCES findings(id), agent TEXT NOT NULL, reason TEXT NOT NULL, at REAL NOT NULL);
+ALTER TABLE rounds ADD COLUMN weekly INTEGER NOT NULL DEFAULT 0;
+"""
+
 # Each step takes the database from one version to the next, and SQLite's `user_version` counts those done. Only add to the
 # end. The first says IF NOT EXISTS, since databases from before the numbering have all of it and version 0.
-STEPS = [FIRST]
+STEPS = [FIRST, SECOND]
 
 
 def migrate(db: sqlite3.Connection, steps: list[str]) -> None:
@@ -134,7 +140,9 @@ class Store:
             )
             return number
 
-    def start_full(self, repo: str, branch: str, sha: str, focus: str = "") -> int | None:
+    def start_full(
+        self, repo: str, branch: str, sha: str, focus: str = "", weekly: bool = False
+    ) -> int | None:
         """Begin a full review of a branch and return the review, or None if one is under way. A branch has one
         lasting full review, so that each run has to say what became of the findings still open."""
         with self._transaction():
@@ -152,8 +160,8 @@ class Store:
                     (repo, branch, OURS, time.time()),
                 ).lastrowid
             self.db.execute(
-                "INSERT INTO rounds(review,number,sha,focus,created) VALUES(?,?,?,?,?)",
-                (review, self._next("rounds", review), sha, focus or None, time.time()),
+                "INSERT INTO rounds(review,number,sha,focus,weekly,created) VALUES(?,?,?,?,?,?)",
+                (review, self._next("rounds", review), sha, focus or None, weekly, time.time()),
             )
             return review
 
@@ -189,6 +197,33 @@ class Store:
             "SELECT * FROM findings WHERE review=? AND state='open' ORDER BY number", (review,)
         )
         return [{"id": label(r["number"]), **{k: r[k] for k in FIELDS}} for r in rows]
+
+    def accept_risk(self, review: int, number: int, agent: str, reason: str) -> bool:
+        """Leave an open finding alone on purpose. False if there is no such open finding."""
+        with self._transaction():
+            found = self.db.execute(
+                "SELECT id FROM findings WHERE review=? AND number=? AND state='open'", (review, number)
+            ).fetchone()
+            if found is None:
+                return False
+            self.db.execute("UPDATE findings SET state='accepted' WHERE id=?", (found["id"],))
+            self.db.execute(
+                "INSERT OR REPLACE INTO risks VALUES(?,?,?,?)", (found["id"], agent, reason, time.time())
+            )
+            return True
+
+    def reopen_risk(self, finding: int) -> bool:
+        done = self.db.execute("UPDATE findings SET state='open' WHERE id=? AND state='accepted'", (finding,))
+        return bool(done.rowcount)
+
+    def accepted(self, repo: str) -> list[dict]:
+        """The accepted risks of a repository. They all come from its full reviews."""
+        rows = self.db.execute(
+            "SELECT f.*, k.agent, k.reason, k.at FROM findings f JOIN risks k ON k.finding=f.id"
+            " JOIN reviews r ON r.id=f.review WHERE r.repo=? AND f.state='accepted' ORDER BY f.review, f.number",
+            (repo,),
+        )
+        return [{**r, "finding": r["id"], "id": label(r["number"])} for r in map(dict, rows)]
 
     def current_round(self, review: int) -> sqlite3.Row | None:
         return self.db.execute(
@@ -274,8 +309,12 @@ class Store:
         if any(p["disposition"] not in DISPOSITIONS for p in prior):
             raise Refused("disposition must be one of: " + ", ".join(DISPOSITIONS))
         wanted = [f["id"] for f in self.open_findings(review)]
-        given = [p["id"] for p in prior]
-        if sorted(wanted) != sorted(given):
+        # A full review may also say that an accepted risk is gone.
+        rows = self.db.execute("SELECT number FROM findings WHERE review=? AND state='accepted'", (review,))
+        accepted = {label(r["number"]) for r in rows}
+        extra = [p["id"] for p in prior if p["id"] in accepted]
+        given = [p["id"] for p in prior if p["id"] not in accepted]
+        if sorted(wanted) != sorted(given) or len(set(extra)) < len(extra):
             raise Refused(
                 "Give each earlier open finding exactly one disposition: "
                 + (", ".join(wanted) or "none open")

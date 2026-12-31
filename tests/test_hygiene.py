@@ -6,7 +6,7 @@ import sys
 import time
 
 import pytest
-from test_service import git, w  # noqa: F401
+from test_service import BUG, git, w  # noqa: F401
 
 from code_review import hygiene
 from code_review.relay import parse
@@ -190,11 +190,11 @@ def test_a_weekly_full_review_that_fails_to_start_is_tried_again(w, home, monkey
     monkeypatch.setattr("code_review.service.time.time", lambda: now[0])
     start = w.service.start_full
 
-    def flaky(repo):
+    def flaky(repo, **how):
         tries.append(repo)
         if len(tries) == 1:
             raise RuntimeError("no answer")
-        return start(repo)
+        return start(repo, **how)
 
     monkeypatch.setattr(w.service, "start_full", flaky)
     for _ in range(4):
@@ -202,3 +202,46 @@ def test_a_weekly_full_review_that_fails_to_start_is_tried_again(w, home, monkey
         now[0] += 601
     assert len(tries) == 2 and w.store.db.execute("SELECT count(*) FROM checkups").fetchone()[0] == 1
     assert w.store.db.execute("SELECT count(*) FROM rounds").fetchone()[0] == 1
+
+
+def test_the_weekly_run_has_its_own_channel_and_names_accepted_risks(w, home, monkeypatch):  # noqa: F811
+    now = [at("2027-01-01 12:00")]
+    monkeypatch.setattr("code_review.service.time.time", lambda: now[0])
+    monkeypatch.setattr("code_review.store.time.time", lambda: now[0])
+    object.__setattr__(w.service.config, "weekly_channel", "#weekly")
+    w.tick()
+    review = w.service.start_full("o/r")
+    w.tick()
+    bugs = [{**BUG, "title": title} for title in ("old one", "new one", "third")]
+    w.submit(review, w.store.current_round(review)["sha"], "ok", bugs, [])
+    w.tick()
+    posts = w.outbox()
+    assert not posts["o/r master full review 1"]["channel"]  # somebody asked for this one
+    assert "accept risk r <finding> <reason>" in posts["o/r master full review 1"]["text"]
+
+    def accept(finding, reason="never happens here"):
+        return w.service.command("agt_1", *parse(f"accept risk r {finding} {reason}"))
+
+    assert "accepted risk now" in accept("cr-001") and "no open finding CR-001" in accept("CR-001")
+    assert parse("accept risk r CR-001") is None
+    now[0] = at("2027-01-08 12:00")
+    accept("CR-002", "a @here reason")
+    w.commit("master", "a.txt", "changed")
+    w.tick()
+    now[0] = at("2027-01-10 22:01")
+    w.service.weekly()
+    w.service.weekly()
+    said = w.outbox()["accepted risks 2027-01-10"]
+    assert said["channel"] == "#weekly" and said["people"] == ["agt_1"] and "application" not in said
+    first, _, one, *old = said["text"].split("\n")
+    assert first.startswith("@boss") and "2 known defects" in first and "1 of them new" in first
+    assert "CR-002 (high): new one. Accepted by agt_1" in one and "@here" not in one
+    assert "CR-001 (high): old one" in old[1] and "never happens" not in old[1]
+    assert w.outbox()["o/r check 2027-01-10"]["channel"] == "#weekly"
+    w.tick()
+    prior = [{"id": i, "disposition": d, "note": "n"} for i, d in (("CR-003", "still_open"),)]
+    w.submit(review, w.store.current_round(review)["sha"], "same", [], prior)
+    w.tick()
+    report = w.outbox()["o/r master full review 2"]
+    assert report["channel"] == "#weekly" and "Accepted risks: 2, 1 of them new" in report["text"]
+    assert "Open findings: 1 high" in report["text"] and "never happens here" in report["file"]

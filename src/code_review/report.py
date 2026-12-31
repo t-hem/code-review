@@ -11,7 +11,14 @@ def quiet(text: str) -> str:
 
 
 def markdown(
-    repo: str, pr: int | None, number: int, sha: str, verdict: str, summary: str, findings: list[dict]
+    repo: str,
+    pr: int | None,
+    number: int,
+    sha: str,
+    verdict: str,
+    summary: str,
+    findings: list[dict],
+    accepted: list[dict] = (),
 ) -> str:
     where = f"{repo} #{pr}" if pr else repo
     parts = [
@@ -28,7 +35,37 @@ def markdown(
         )
     if not findings:
         parts.append("None.")
+    if accepted:
+        parts.append("## Accepted risks")
+        parts += [f"- {risk(r)}" for r in accepted]
     return "\n\n".join(parts) + "\n"
+
+
+def risk(r: dict) -> str:
+    """One accepted risk. The ID of who accepted it becomes a name on the way out."""
+    reason = quiet(r["reason"])
+    return f"{r['id']} ({r['severity']}): {quiet(r['title'])}. Accepted by {r['agent']}: {reason}"
+
+
+def risks(owner: str, projects: dict[str, list[dict]], since: float) -> str:
+    """The weekly post about problems left alone on purpose, or nothing if there are none. New ones come first."""
+    every = [(repo, r) for repo, found in projects.items() for r in found]
+    if not every:
+        return ""
+    new = [(repo, r) for repo, r in every if r["at"] > since]
+    old = [(repo, r) for repo, r in every if r["at"] <= since]
+    lines = [
+        f"@{owner} Accepted risks: {len(every)} known defects left alone on purpose, {len(new)} of them new"
+    ]
+    if new:
+        lines += ["New this week:", *(f"- {repo} {risk(r)}" for repo, r in new[:15])]
+    if old:
+        lines += ["From before:"]
+        lines += [f"- {repo} {r['id']} ({r['severity']}): {quiet(r['title'])}" for repo, r in old[:25]]
+    if (left := len(new[15:]) + len(old[25:])) > 0:
+        lines.append(f"- and {left} more")
+    lines.append("The web page lists all of them and can reopen one.")
+    return "\n".join(lines)
 
 
 def comment(report: str, key: str) -> str:
@@ -64,7 +101,16 @@ def post(
     return f"{head}\n{VERDICTS[verdict]}. {short}\n{next_step}\nhttps://github.com/{repo}/pull/{pr}"
 
 
-def full(repo: str, branch: str, sha: str, verdict: str, summary: str, findings: list[dict]) -> str:
+def full(
+    repo: str,
+    branch: str,
+    sha: str,
+    verdict: str,
+    summary: str,
+    findings: list[dict],
+    accepted: list[dict] = (),
+    since: float = 0,
+) -> str:
     """The Relay post about a review of a whole repository."""
     counts = [
         f"{n} {severity}"
@@ -74,12 +120,21 @@ def full(repo: str, branch: str, sha: str, verdict: str, summary: str, findings:
     short = quiet(" ".join(summary.split()))
     short = short if len(short) <= 600 else short[:600] + "…"
     next_step = (
-        "Please go through the attached findings and see that each one is fixed in a PR or answered. "
-        "The next full review checks them again."
+        "Please go through the attached findings and see that each one is fixed in a PR. The next full review checks them "
+        "again. To leave one alone on purpose, send me: "
+        f"accept risk {repo.split('/')[1]} <finding> <reason>"
         if findings
         else "Nothing to do."
     )
-    return f"Full review of {repo} {branch} at `{sha[:7]}`\nOpen findings: {', '.join(counts) or 'none'}. {short}\n{next_step}"
+    lines = [
+        f"Full review of {repo} {branch} at `{sha[:7]}`",
+        f"Open findings: {', '.join(counts) or 'none'}",
+    ]
+    if accepted:
+        new = [r for r in accepted if r["at"] > since]
+        lines.append(f"Accepted risks: {len(accepted)}, {len(new)} of them new")
+        lines += [f"- {risk(r)}" for r in new[:10]]
+    return "\n".join([*lines, short, next_step])
 
 
 def incident(

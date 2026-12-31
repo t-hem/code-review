@@ -16,6 +16,10 @@ whole problem instead of pushing small attempts.
 When a PR has merged, delete your local branch with `git branch -d`. The weekly check asks about branches left idle for
 two weeks. To keep one on purpose, send `retain <repo> <branch>`.
 
+Findings of a full review stay open until they are fixed. To leave one alone on purpose, send
+`accept risk <repo> <finding> <reason>`, such as `accept risk my-app CR-004 Only happens in a setup nobody uses`. Reviewers then stop
+reporting it, and the owner sees it with your reason in the weekly report. Findings on a PR can't be accepted this way.
+
 A running codespace is reported within the hour and a stopped one every week. To keep one, send
 `retain codespace <name> <days>`, up to 90 days.
 

@@ -193,3 +193,25 @@ def test_the_config_needs_an_owner(tmp_path):
 def test_the_example_config_is_valid():
     example = load(pathlib.Path(__file__).parent.parent / "config.example.toml")
     assert example.owner and not example.projects[0].public
+
+
+def test_an_accepted_risk_needs_no_answer_but_can_be_resolved(store):
+    def prior(*pairs):
+        return [{"id": i, "disposition": d, "note": "n"} for i, d in pairs]
+
+    review = store.start_full("r", "master", "a")
+    store.submit(review, 1, "a", "s", [HIGH, LOW, HIGH], [])
+    assert store.accept_risk(review, 1, "agt_1", "why") and not store.accept_risk(review, 1, "agt_1", "why")
+    assert store.accept_risk(review, 2, "agt_1", "why") and not store.accept_risk(review, 9, "agt_1", "why")
+    assert [r["id"] for r in store.accepted("r")] == ["CR-001", "CR-002"] and not store.accepted("other")
+    store.start_round(review, "b")
+    for wrong in ((), (("CR-003", "resolved"), *[("CR-001", "resolved")] * 2)):
+        with pytest.raises(Refused, match="disposition: CR-003"):
+            store.submit(review, 2, "b", "s", [], prior(*wrong))
+    given = prior(("CR-003", "resolved"), ("CR-001", "resolved"), ("CR-002", "still_open"))
+    assert store.submit(review, 2, "b", "s", [], given)["verdict"] == "clear"
+    (left,) = store.accepted("r")
+    assert left["id"] == "CR-002" and store.reopen_risk(left["finding"])
+    assert not store.reopen_risk(left["finding"]) and [f["id"] for f in store.open_findings(review)] == [
+        "CR-002"
+    ]

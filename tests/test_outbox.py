@@ -21,6 +21,7 @@ class FakeRelay:
 
     def __init__(self, *answers, history=True):
         self.answers, self.history, self.posts, self.files = list(answers), history, [], []
+        self.looked = []
 
     async def upload(self, data, name):
         self.files.append((name, data))
@@ -28,6 +29,7 @@ class FakeRelay:
 
     async def call_tool(self, name, arguments):
         if name == "get_conversation_history":
+            self.looked.append(arguments["recipient_or_channel"])
             text = "\n".join(p["message"] for p in self.posts)
             return ToolResult(text, None if self.history else "no_answer")
         if name == "get_agent_description":
@@ -129,3 +131,13 @@ def test_only_the_author_is_mentioned():
     assert not re.findall(r"@\w+", comment(report, "k")) and "CR-001" in report
     other = post("", "o/r", 1, 1, "abcdef123", "clear", "fine", EXTERNAL)
     assert "won't be fixed or merged" in other
+
+
+def test_another_channel_and_people_by_name_without_a_mention(outbox):
+    relay = FakeRelay("no_answer")
+    said = {"text": "kept by agt_1 and agt_2", "people": ["agt_1", "agt_2"], "channel": "#weekly"}
+    outbox.add("k", "relay", said)
+    flush(outbox, relay, 2)
+    (sent,) = relay.posts
+    assert sent["channel"] == "#weekly" and sent["message"] == "kept by Robin and agt_2\n[k]"
+    assert relay.looked == ["#weekly"]
