@@ -68,7 +68,7 @@ def test_messages_go_out_while_a_pass_is_still_busy(tmp_path):
         return "1"
 
     async def main():
-        service = SimpleNamespace(tick=tick, stop_idle=lambda: None)
+        service = SimpleNamespace(tick=tick, reviewers=SimpleNamespace(stop_idle=lambda: None))
         jobs = [
             asyncio.create_task(work(service, SimpleNamespace(started=True), 60)),
             asyncio.create_task(
