@@ -11,10 +11,9 @@ Larger work that needs a plan first. Nothing here is urgent.
 
 ## Structure
 
-3. **Split up `service.py`** (over 900 lines). It finds pull requests, runs reviews, merges, watches default branches and
-   the GitHub account, runs the weekly check and answers commands. Take the outer parts first, one PR each, when they are
-   being changed anyway: the account watch, then the weekly check, then commands. Reviews and merging come last. No
-   rewrite in one go.
+3. **Split up `service.py`** (about 1000 lines). It finds pull requests, runs reviews, merges, watches default branches,
+   runs the weekly check and answers commands. One PR for each part, the outer ones first: the weekly check, then commands.
+   Reviews and merging come last.
 4. **Keep state changes in `Store`.** `Service`, the web page and the reviewer's tools also run SQL of their own, so no
    single place shows how a round or review may change. Start with rounds and sessions, together with item 3.
 

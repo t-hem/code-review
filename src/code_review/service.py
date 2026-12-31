@@ -10,13 +10,15 @@ from contextlib import contextmanager
 
 import httpx
 
-from . import account, hygiene, packages
+from . import hygiene, packages
+from .account import Account
+from .account_watch import AccountWatch
 from .checkouts import Checkouts
 from .config import Config, Project
 from .github import GitHub, NotMergeable
 from .origin import OURS, origin
 from .outbox import Outbox
-from .report import comment, full, incident, markdown, post, quiet, risks
+from .report import comment, full, incident, markdown, post, risks
 from .reviewer_mcp import READ, REPORT
 from .store import Refused, Store
 from .switchboard import Busy, Switchboard, Unknown
@@ -34,7 +36,6 @@ SAY_WAITING_AFTER = 3600  # how long a round may find no reviewer before we say 
 FINISHED = ("clear", "changes_requested", "failed")
 TELL_OWNER_AT = 3  # unsuccessful rounds
 PAUSE_AT = 6
-ACCOUNT_TROUBLE = 3 * 3600  # how long the GitHub account may go unchecked before we say so
 MAX_SESSIONS = 10
 EXTERNAL_AT_ONCE = 3  # of these, how many may be working on other people's code
 
@@ -184,11 +185,11 @@ class Service:
         github: GitHub,
         board: Switchboard,
         trees: Checkouts,
-        person: account.Account | None = None,
+        person: Account | None = None,
     ):
         self.config, self.store, self.github, self.board, self.trees = config, store, github, board, trees
-        self.person, self._account_next = person, 0.0
         self.outbox = Outbox(store)
+        self.account = AccountWatch(config, store, self.outbox, person)
         if config.weekly:
             hygiene.last_due(config.weekly, time.time())  # refuses to start with a schedule it can't read
         self.checkup_wanted, self._weekly_again = False, 0.0
@@ -794,93 +795,9 @@ class Service:
             payload = {"text": text, "people": people, "channel": self.config.weekly_channel}
             self.outbox.add(f"accepted risks {due}", "relay", payload)
 
-    def watch_account(self) -> None:
-        """Every hour: a running codespace and a repository that became public can't wait for the weekly check."""
-        now = time.time()
-        if self.person is None or now < self._account_next:
-            return
-        self._account_next = now + 3600
-        try:
-            spaces, repos = self.person.codespaces(), self.person.repositories()
-        except (httpx.HTTPError, KeyError, TypeError, ValueError) as error:
-            reason = account.why(error)
-            log.warning("the GitHub account could not be checked: %s", reason)
-            since = self._notice("trouble", "account", "failing", now)
-            if now - since >= ACCOUNT_TROUBLE:
-                text = f"I can't check the GitHub account for running codespaces. {reason}. I keep trying every hour."
-                self._tell_account(f"account trouble {int(since)}", text)
-            return
-        self._run("DELETE FROM noticed WHERE kind='trouble'")
-        kept, running = self._kept_codespaces(now), set()
-        for c in spaces:
-            if c["running"] and c["name"] not in kept:
-                running.add(c["name"])
-                since = self._notice("codespace", c["name"], "running", now)
-                day = int((now - since) // hygiene.DAY)  # said again every day that it runs
-                text = (
-                    f"A codespace is running: `{quiet(c['name'])}` of {quiet(c['repo'])}. Stop it at "
-                    f"https://github.com/codespaces if nobody needs it. {c['unsaved']} To stop these warnings, send me: "
-                    f"retain codespace {quiet(c['name'])} <days>"
-                )
-                self._tell_account(f"codespace {c['name']} {int(since)} {day}", text)
-        for row in self._all("SELECT name FROM noticed WHERE kind='codespace'"):
-            if row["name"] not in running:
-                self._run("DELETE FROM noticed WHERE kind='codespace' AND name=?", row["name"])
-        for repo in repos:
-            name, value = (
-                repo["full_name"],
-                repo.get("visibility") or ("private" if repo["private"] else "public"),
-            )
-            known = self._one("SELECT value FROM noticed WHERE kind='visibility' AND name=?", name)
-            if known and known["value"] != value:
-                text = f"{quiet(name)} changed from {known['value']} to {value} on GitHub. Was that meant to happen?"
-                self._tell_account(f"visibility {name} {int(now)}", text)
-                self._run("DELETE FROM noticed WHERE kind='visibility' AND name=?", name)
-            self._notice("visibility", name, value, now)
-
-    def _notice(self, kind: str, name: str, value: str, now: float) -> float:
-        """Remember this, and return since when it has been so."""
-        self._run("INSERT OR IGNORE INTO noticed VALUES(?,?,?,?)", kind, name, value, now)
-        return self._one("SELECT since FROM noticed WHERE kind=? AND name=?", kind, name)["since"]
-
-    def _kept_codespaces(self, now: float) -> set[str]:
-        return {r["name"] for r in self._all("SELECT name FROM kept_codespaces WHERE until>?", now)}
-
-    def _tell_account(self, key: str, text: str, channel: str = "") -> None:
-        payload = {
-            "text": text,
-            "agent": None,
-            "application": self.config.account_application,
-            "channel": channel,
-        }
-        self.outbox.add(key, "relay", payload)
-
-    def _account_report(self, due: str, channel: str = "") -> None:
-        if self.person is None:
-            return
-        now, c = time.time(), self.config
-        lines = account.inspect(
-            self.person, now, c.idle_days, c.actions_minutes, set(c.scheduled), self._kept_codespaces(now)
-        )
-        if lines:
-            shown = lines[:25] + ([f"and {len(lines) - 25} more"] if len(lines) > 25 else [])
-            text = "Weekly check of the GitHub account\n" + "\n".join(f"- {line}" for line in shown)
-            self._tell_account(f"account check {due}", text, channel)
-
-    def _retain_codespace(self, name: str, days: int, agent: str) -> str:
-        if self.person is None:
-            return "I have no login that can see codespaces."
-        if not 1 <= days <= 90:
-            return "Give a number of days from 1 to 90."
-        if name not in {c["name"] for c in self.person.codespaces()}:
-            return f"There is no codespace {name}."
-        until = time.time() + days * hygiene.DAY
-        self._run("INSERT OR REPLACE INTO kept_codespaces VALUES(?,?,?)", name, until, agent)
-        return f"I won't warn about {name} until {time.strftime('%b %-d, %Y', time.localtime(until))}."
-
     def checkup(self, due: str, channel: str = "") -> None:
         try:
-            self._account_report(due, channel)
+            self.account.report(due, channel)
         except Exception:
             log.exception("the weekly check of the GitHub account failed")
         kept = {
@@ -981,7 +898,7 @@ class Service:
             space, *days = rest.split()
             if len(days) != 1 or not days[0].isdecimal():
                 return "Say for how many days: retain codespace <name> <days>"
-            return self._retain_codespace(space, int(days[0]), agent)
+            return self.account.retain(space, int(days[0]), agent)
         project = next(
             (
                 p

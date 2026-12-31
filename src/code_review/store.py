@@ -426,6 +426,25 @@ class Store:
     def end_session(self, session: int) -> None:
         self.db.execute("UPDATE sessions SET state='ended' WHERE id=?", (session,))
 
+    def notice(self, kind: str, name: str, value: str, now: float) -> float:
+        """Remember what is so, and return since when. What is remembered already keeps its value until `forget`."""
+        self.db.execute("INSERT OR IGNORE INTO noticed VALUES(?,?,?,?)", (kind, name, value, now))
+        row = self.db.execute("SELECT since FROM noticed WHERE kind=? AND name=?", (kind, name)).fetchone()
+        return row["since"]
+
+    def noticed(self, kind: str) -> dict[str, str]:
+        rows = self.db.execute("SELECT name, value FROM noticed WHERE kind=?", (kind,))
+        return {r["name"]: r["value"] for r in rows}
+
+    def forget(self, kind: str, name: str) -> None:
+        self.db.execute("DELETE FROM noticed WHERE kind=? AND name=?", (kind, name))
+
+    def keep_codespace(self, name: str, until: float, agent: str) -> None:
+        self.db.execute("INSERT OR REPLACE INTO kept_codespaces VALUES(?,?,?)", (name, until, agent))
+
+    def kept_codespaces(self, now: float) -> set[str]:
+        return {r["name"] for r in self.db.execute("SELECT name FROM kept_codespaces WHERE until>?", (now,))}
+
     def _check(self, review: int, findings: list[dict], prior: list[dict]) -> None:
         if any(f["severity"] not in SEVERITIES for f in findings):
             raise Refused("severity must be one of: " + ", ".join(SEVERITIES))
