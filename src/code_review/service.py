@@ -450,7 +450,7 @@ class Service:
             subject = f"#{review['pr']}" if review["pr"] else review["branch"]
             text = (
                 f"{project.repo} {subject}: round {round_['number']} is still waiting for a reviewer, because Switchboard "
-                "doesn't start one. I keep trying, so the PR needs no new push."
+                "doesn't start one. I keep trying, so nobody needs to push or start it again."
             )
             self._post(project, review, f"waiting r{round_['number']}", text)
 
@@ -533,7 +533,11 @@ class Service:
             self._post(project, review, f"r{number}", said, to_author=review["origin"] == OURS, **report)
             if round_["state"] == "changes_requested" and review["origin"] == OURS:
                 self._escalate(project, review, number)
-        check = {"repo": repo, "check": round_["check_id"], "passed": passed, "title": title, "summary": text}
+        check_id = round_["check_id"]
+        if check_id is None:  # cancelled when the PR was closed, and now it is open again
+            check_id = self.github.start_check(repo, sha)
+            self._run("UPDATE rounds SET check_id=? WHERE id=?", check_id, round_["id"])
+        check = {"repo": repo, "check": check_id, "passed": passed, "title": title, "summary": text}
         self.outbox.add(f"check {repo}#{pr} r{number}", "check", check)
         self._run("UPDATE rounds SET reported=1 WHERE id=?", round_["id"])
 
