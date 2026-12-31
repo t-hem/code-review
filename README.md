@@ -1,8 +1,12 @@
 # Code Review
 
-Reviews every pull request of agent-developed projects, and merges the ones that pass. See [PLAN.md](PLAN.md).
+Reviews every pull request of agent-developed projects, and merges the ones that pass.
 
-**Status:** milestone 2, the pilot. Since 2026-12-29 it reviews and merges its own pull requests and Job Finder's.
+**Status:** in use since 2026-12-29. It reviews and merges the pull requests of Code Review, Job Finder, Relay, Log Monitor,
+Debt Tracker, Harness Bridge, Switchboard and Lumi.
+
+This page describes the service as it is. [PLAN.md](PLAN.md) is the plan from before it was built, kept for the reasons
+behind the design. [docs/TODO.md](docs/TODO.md) lists the larger work still to come.
 
 ```sh
 uv sync
@@ -20,7 +24,8 @@ To add a project, with its lead's agreement:
 1. Give the GitHub App access to the repository.
 2. Turn on *Automatically delete head branches* in its settings, or run
    `gh api -X PATCH repos/<owner>/<repo> -F delete_branch_on_merge=true`. The App may only read this setting.
-3. Add a `[[project]]` to the config with any rules for its tests, and restart the service.
+3. Add a `[[project]]` to the config with any rules for its tests, and restart the service. Set `sandbox`: without it,
+   reviewers run as your user, with your files and logins.
 4. Install the hook in each checkout, and point the project's agent instructions to `docs/for-agents.md`.
 
 The web page on `127.0.0.1:7811` shows every review and incident, and retries a round that no reviewer finished. It also
