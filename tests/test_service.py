@@ -985,6 +985,20 @@ def test_checks_of_abandoned_rounds_are_cancelled(w):
     assert [(c["check"], c["passed"]) for c in w.outbox("check").values()][2:] == [(3, True)]
 
 
+def test_a_result_from_before_the_pr_was_closed_ends_a_new_check(w):
+    sha = w.commit("fix", "b.txt", "1")
+    w.github.add(1, "fix")
+    w.tick()
+    w.submit(1, sha, "bad", [BUG], [])
+    w.github.open[1]["state"] = "closed"
+    w.tick()
+    w.github.open[1]["state"] = "open"
+    w.tick()
+    w.tick()
+    assert w.github.checks == [sha, sha]
+    assert [(c["check"], c["passed"]) for c in w.outbox("check").values()] == [(1, None), (2, False)]
+
+
 def test_an_outage_of_switchboard_does_not_repeat_the_installation(w, monkeypatch):
     installed, now = [], [time.time()]
     monkeypatch.setattr("code_review.service.time.time", lambda: now[0])
