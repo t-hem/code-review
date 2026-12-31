@@ -217,7 +217,7 @@ def test_the_weekly_run_has_its_own_channel_and_names_accepted_risks(w, home, mo
     w.submit(review, w.store.current_round(review)["sha"], "ok", bugs, [])
     w.tick()
     posts = w.outbox()
-    assert not posts["o/r master full review 1"]["channel"]  # somebody asked for this one
+    assert not posts["o/r master full review 1"].get("channel")  # somebody asked for this one
     assert "accept risk r <finding> <reason>" in posts["o/r master full review 1"]["text"]
     elsewhere = full("o/r", "demo", "abc", "changes_requested", "ok", [BUG], base="master")
     assert "fixed in a PR" in elsewhere and "accept risk" not in elsewhere

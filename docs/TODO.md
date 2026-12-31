@@ -2,12 +2,6 @@
 
 Larger work that needs a plan first. Nothing here is urgent.
 
-## More than one reviewer
-
-One review misses a lot. In a trial with 20 reviews of the same change, a serious defect came up in 4. Two or three independent
-reviews of a PR would find more, at two or three times the cost. To settle: for which PRs, whether with different models, and
-how to merge their findings without reporting one twice.
-
 ## Publishing
 
 1. **Installation from nothing**, tried on a clean machine: the GitHub App with its permissions, the Relay account, the
@@ -35,3 +29,13 @@ how to merge their findings without reporting one twice.
 
 6. **The web page has no login.** Whoever can open it can do what only the owner can do in Relay. That is fine on a private
    network with one user. It needs a login before anyone else gets access.
+
+## Maybe
+
+Undecided. Test before building.
+
+- **A second reviewer with a different model.** One review misses a lot: in a trial with 20 reviews of the same change, a
+  serious defect came up in 4. Two different models probably find different things more often than one model asked twice,
+  but that is a guess to test first. Options: GLM 5.3 and DeepSeek Flash, both in Vibe, or one reviewer in Vibe and one in
+  Pi. It could be for every PR or only for the weekly full review. It costs about twice as much, and the findings of both
+  need merging so that none is reported twice.
