@@ -113,7 +113,7 @@ async def answer(relay: RelayClient, store: Store, message: dict, command) -> No
     number, sender = message["message_id"], message["sender_id"]
     if message["channel"] is not None or sender == relay.identity["id"]:
         return
-    if store.db.execute("SELECT 1 FROM answered WHERE message=?", (number,)).fetchone():
+    if store.message_answered(number):
         return
     read = await relay.call_tool("get_message", {"message_id": number})
     if read.is_error or read.data.get("sender_id") != sender:
@@ -129,4 +129,4 @@ async def answer(relay: RelayClient, store: Store, message: dict, command) -> No
         said = "That went wrong on my side. It's in my log."
     sent = await relay.call_tool("send_dm", {"recipient_id": sender, "message": said, "reply_to": number})
     if sent.failure not in ("refused", "unreachable"):
-        store.db.execute("INSERT OR IGNORE INTO answered VALUES(?)", (number,))
+        store.mark_message_answered(number)

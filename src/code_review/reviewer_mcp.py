@@ -55,12 +55,10 @@ def build(store: Store, port: int, trees: Checkouts | None = None) -> FastMCP:
 
     def review_of(ctx: Context) -> int:
         header = ctx.request_context.request.headers.get("authorization", "")
-        row = store.db.execute(
-            "SELECT review FROM sessions WHERE token=? AND state<>'ended'", (header.removeprefix("Bearer "),)
-        ).fetchone()
-        if row is None:
+        review = store.review_by_token(header.removeprefix("Bearer "))
+        if review is None:
             raise ToolError("Unknown reviewer token")
-        return row["review"]
+        return review
 
     @server.tool()
     def get_review_context(ctx: Context) -> dict:
@@ -70,7 +68,7 @@ def build(store: Store, port: int, trees: Checkouts | None = None) -> FastMCP:
         current = store.current_round(review)
         if current is None:
             raise ToolError("No commit is waiting for review")
-        about = store.db.execute("SELECT * FROM reviews WHERE id=?", (review,)).fetchone()
+        about = store.review(review)
         # A stranger's reviewer writes in public, so it doesn't hear of them. Only a full review can answer their IDs.
         known = store.accepted(about["repo"]) if about["origin"] == OURS else []
         told = ("severity", "title", "location", "reason") + (() if about["pr"] else ("id",))
@@ -113,7 +111,7 @@ def build(store: Store, port: int, trees: Checkouts | None = None) -> FastMCP:
         current = store.current_round(review)
         if current is None or trees is None:
             raise ToolError("No commit is waiting for review")
-        repo = store.db.execute("SELECT repo FROM reviews WHERE id=?", (review,)).fetchone()["repo"]
+        repo = store.review(review)["repo"]
         try:
             return page(await asyncio.to_thread(get, repo, current["sha"], current["base"]), start)
         except (RuntimeError, ValueError, subprocess.TimeoutExpired):

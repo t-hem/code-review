@@ -133,6 +133,16 @@ class Store:
             "INSERT INTO reviews(repo,pr,origin,created) VALUES(?,?,?,?)", (repo, pr, origin, time.time())
         ).lastrowid
 
+    def review(self, review: int) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM reviews WHERE id=?", (review,)).fetchone()
+
+    def review_by_token(self, token: str) -> int | None:
+        """The review that the reviewer with this token may touch."""
+        row = self.db.execute(
+            "SELECT review FROM sessions WHERE token=? AND state<>'ended'", (token,)
+        ).fetchone()
+        return row["review"] if row else None
+
     def open_reviews(self, repo: str) -> list[sqlite3.Row]:
         return self.db.execute("SELECT * FROM reviews WHERE repo=? AND state='open'", (repo,)).fetchall()
 
@@ -252,7 +262,7 @@ class Store:
 
     def paused(self, review: int) -> bool:
         """Only for our own pull requests. Someone else's are held back by the daily limit."""
-        row = self.db.execute("SELECT origin, pr FROM reviews WHERE id=?", (review,)).fetchone()
+        row = self.review(review)
         ours = row and row["origin"] == OURS and row["pr"] is not None
         return bool(ours) and self.unsuccessful(review) >= PAUSE_AT
 
@@ -295,7 +305,7 @@ class Store:
 
     def _holding(self, review: int) -> tuple[str, ...]:
         """A stranger can't answer us, and a review of a whole repository holds nothing."""
-        row = self.db.execute("SELECT origin, pr FROM reviews WHERE id=?", (review,)).fetchone()
+        row = self.review(review)
         return HOLDING if row["origin"] == OURS and row["pr"] is not None else BLOCKING
 
     def answer(self, review: int, number: int, later: bool, agent: str, reason: str) -> list[str]:
@@ -368,7 +378,7 @@ class Store:
                     (repo, base, OURS, time.time()),
                 ).lastrowid
             )
-            pr = self.db.execute("SELECT pr FROM reviews WHERE id=?", (review,)).fetchone()["pr"]
+            pr = self.review(review)["pr"]
             names = []
             for item in left:
                 number = self._next("findings", whole)
@@ -479,7 +489,7 @@ class Store:
 
     def may_merge(self, review: int, head: str) -> bool:
         """Only our own PR, and only if its current head is the newest commit reviewed and came out clear."""
-        row = self.db.execute("SELECT origin, pr, state FROM reviews WHERE id=?", (review,)).fetchone()
+        row = self.review(review)
         current = self.current_round(review)
         return bool(
             row
@@ -564,6 +574,13 @@ class Store:
 
     def end_session(self, session: int) -> None:
         self.db.execute("UPDATE sessions SET state='ended' WHERE id=?", (session,))
+
+    def message_answered(self, message: int) -> bool:
+        """Whether this message in Relay has had its answer."""
+        return bool(self.db.execute("SELECT 1 FROM answered WHERE message=?", (message,)).fetchone())
+
+    def mark_message_answered(self, message: int) -> None:
+        self.db.execute("INSERT OR IGNORE INTO answered VALUES(?)", (message,))
 
     def notice(self, kind: str, name: str, value: str, now: float) -> float:
         """Remember what is so, and return since when. What is remembered already keeps its value until `forget`."""
